@@ -1,0 +1,32 @@
+Türkçe bir mobil esneme ve mobilite uygulaması tasarla. Güncel dört ekran panosundaki 24 görünümü aynı uygulamaya ait ekranlar ve durumlar olarak oluştur. Aşağıdaki işlev kuralları, panolardaki örnek verilerden önceliklidir.
+
+MENÜYÜ KORU
+İlk dokuz tasarım panosunun 03 numaralı “Daha rahat bir sen.” ekranındaki menü görünümünü koru. “Rutini seç” başlığı altında sol hizalı çizgi ikonlu, dikey, eşit genişlikte, yuvarlatılmış ve araları dar üç kart kullan. Birinci kart mat terracotta, beyaz gün doğumu ve “Sabah Esnemesi · 6 dk”. İkinci kart açık şeftali, koyu dizüstü bilgisayar ve “Masa Başı Rahatlama · 5 dk”. Üçüncü kart açık krem, koyu ay ve “Uyku Öncesi Esneme · 8 dk”. İkon üstte, rutin adı ortada, süre altta. Kart yerleri sabit.
+Alt çubuk 03’teki gibi kırık beyaz, ayrı bir yüzey, yuvarlatılmış üst köşeler, hafif üst gölge, eşit aralıklı dört sekme. İkon üstte, metin altta. Aktif sekme terracotta. Güncel sıra ve adlar “Bugün · Rutinler · Programım · İlerleme”. İkonlar yaprak, dört kare, takvim ve çubuk grafik. Profil yalnızca Bugün sağ üstteki yuvarlak avatardan açılır. Alt çubuğu ana sekmelerde göster. Odak ekranlarında geri veya çıkış kontrolü kullan.
+
+GÖRSEL DİL
+Beyaz ağırlıklı zemin, terracotta ana eylemler, şeftali/kırık beyaz yüzeyler, soluk petrol yeşili vurgular ve koyu kahverengi yazı kullan. Metinler küçük ekranda taşmasın. Sekiz açılı paftalardaki kadın ve erkek 3D karakteri koru. Kadın topuzlu, krem spor üstlü ve terracotta taytlı. Erkek kısa dalgalı saçlı, petrol yeşili kollu krem tişörtlü ve terracotta spor pantolonlu. Her ikisi aynı hareketi aynı kamera açısından gösterir. Sabit esnemede uygulama pozu, tekrarlı harekette kısa döngü kullan. Seçilen karakter seans boyunca sabit kalır.
+
+BUGÜN VE PROFİL
+İlk açılış doğrudan Bugün. Üstte öncelik sırası yarım kalan seans ve “Devam et”, bugüne planlanan seans ve “Başla”, günün hazır rutin önerisi ve “Başla”. Birden fazla plan varsa hepsine erişim ver. Üç hızlı rutin kartı her durumda aynı yerde kalır ve rutin detayını açar. Profilde kadın/erkek karakter seçimi, gün ve saat seçilebilir hatırlatıcı, ayrı ses ve titreşim ayarları yer alır.
+
+RUTİNLER
+İki sütunda altı bölge: Boyun ve Omuz, Sırt ve Bel, Göğüs ve Kollar, Kalça, Bacak ve Ayak Bileği, Tüm Vücut. Arama rutin ve hareket adlarını bulur. Hareket eşleşmesinde ait olduğu rutini göster. Sonuç yoksa “Sonuç bulunamadı” ve “Aramayı temizle”. Bölge listesinde süre ve hareket sayısı göster. Filtreler Tümü, en çok 5 dk, 5 dk üzeri–10 dk, 10 dk üzeri. Detayda süre, ekipman, sıralı hareketler, taraf başına süre (ör. 20 sn × 2), Başla ve Programıma ekle. Masa Başı Boyun Molası detayında “Sandalye gerekir”.
+
+EGZERSİZ
+Üstte hareket sırası ve parçalı rutin ilerlemesi. Ortada büyük karakter, hareket adı, sağ/sol taraf, büyük sayaç ve bir cümlelik yönlendirme. Altta önceki, duraklat/devam, sonraki ve sıradaki hareket. İki tarafı tek hareket say. Taraf değiştirmede nötr poz ve 5 saniye, “Geç” sadece geçişi kısaltsın. Tekrarlı harekette kalan tekrar görünür. Başta ve hareketler arası atlanabilir hazırlık göster.
+Duraklatınca, ekran kilitlenince veya arka plana gidince sayaç dursun. Çıkış seçenekleri Devam et, Sonra devam et, Seansı bitir. Sonra devam et hareketi, tarafı ve kalan süreyi saklar. Aynı seansa dönüldüğünde mevcut kayıt güncellenir.
+Tüm hareketler ve taraflar bitince “Rutin tamamlandı”. Hareket veya taraf atlanırsa ya da erken bitirilirse “Kısmen tamamlandı”. Özet tamamlanan hareketleri, varsa atlamaları, aktif ve toplam süreyi gösterir. Aktif süre yalnızca egzersizi içerir. Toplam seans süresi hazırlık ve geçişleri de içerir. Duraklatılan süre ikisine de girmez. Özette “Bugün’e dön” düğmesi olsun.
+
+PROGRAMIM
+“Program oluştur” yalnızca Programım sekmesinde görünsün. Hazır rutin veya tek tek hareket ekleme, sıralama, süreyi değiştirme, programı adlandırma ve haftanın günlerini seçme işlemleri olsun. Ad ve en az bir hareketle kaydet. Gün seçilmezse program elle başlatılabilir. Kaydedilen programda tahmini süre, hareket sayısı, haftalık plan, Başla ve Düzenle. Planlı seansın tamamlanma ve kısmi tamamlanma durumları ayrı.
+
+İLERLEME
+Haftalık takvim, aktif günler, aktif süre, tamamlanan rutin sayısı ve seans geçmişi. En az bir hareket tamamlanan gün bir kez sayılır. Kısmi seansın aktif süresi toplam süreye girer. Tamamlanmış rutin sayısına yalnız tam seans girer. Geçmişte tarih, rutin, aktif süre ve durum. İlk kullanımda boş görünüm ve “Rutinleri keşfet”.
+
+BAĞLANTILAR
+Bugün → Detay → Egzersiz → Taraf değiştir → Özet → İlerleme.
+Rutinler → Bölge → Süre filtresi → Rutin detayı → Programıma ekle.
+Programım → Oluştur → Hareket ekle → Sırala ve gün seç → Kaydet → Bugün.
+Egzersiz → Çıkış → Sonra devam et → Bugün → Devam et.
+Bugün → Profil → Karakter seç → Egzersizde seçilen karakteri göster.

@@ -1,0 +1,6 @@
+{
+  "name": "Esne — Günlük Esneme ve Mobilite",
+  "description": "Erkek ve kadın 3D karakterlerle kişiselleştirilmiş günlük esneme, mobilite rutinleri, özel program oluşturucu ve ilerleme takibi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
