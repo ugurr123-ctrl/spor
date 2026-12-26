@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AnimatePresence,
   motion,
@@ -12,17 +12,66 @@ import {
   getTransitionChain,
 } from '../data/inbetweenManifest';
 import {
+  loadCharacterMediaManifest,
+  resolveCharacterMedia,
+  subscribeCharacterMedia,
+} from '../data/characterMediaManifest';
+import {
   CHARACTER_SPRING,
+  CROSSFADE_TRANSITION,
   CUE_SPRING,
+  REDUCED_FADE_TRANSITION,
   springOrReduced,
 } from '../utils/motion';
 import {
   areImageUrlsReady,
-  getCachedImage,
+  getCachedDrawable,
   preloadImageUrls,
   subscribeImageCache,
+  warmImageBitmaps,
 } from '../utils/imageCache';
+import { CharacterVideoPlayer } from './CharacterVideoPlayer';
 import { MotionDirectionCue } from './MotionDirectionCue';
+import { isPoseVerifiedFor3D, probeWebGLSupport } from '../three/esneRigRetarget';
+
+const LazyCharacterModel3D = React.lazy(() => import('./CharacterModel3D'));
+const LazyProceduralCharacter3D = React.lazy(() => import('./ProceduralCharacter3D'));
+
+type CharacterRenderMode = '3d' | '2d';
+const RENDER_MODE_STORAGE_KEY = 'esne-character-render-mode';
+const renderModeListeners = new Set<() => void>();
+
+function getStoredRenderMode(): CharacterRenderMode {
+  if (typeof window === 'undefined') return '3d';
+  try {
+    const val = window.localStorage.getItem(RENDER_MODE_STORAGE_KEY);
+    return val === '2d' ? '2d' : '3d';
+  } catch {
+    return '3d';
+  }
+}
+
+let currentRenderMode: CharacterRenderMode = getStoredRenderMode();
+
+function setGlobalRenderMode(next: CharacterRenderMode): void {
+  if (currentRenderMode === next) return;
+  currentRenderMode = next;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(RENDER_MODE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  renderModeListeners.forEach((cb) => cb());
+}
+
+function subscribeRenderMode(cb: () => void): () => void {
+  renderModeListeners.add(cb);
+  return () => {
+    renderModeListeners.delete(cb);
+  };
+}
 
 interface CharacterAvatarProps {
   gender: Gender;
@@ -830,10 +879,10 @@ function expandSequenceWithInbetweens(
     const pauseBudget = isIntro
       ? Math.round(totalMs * 0.42)
       : isTurnaround
-      ? Math.round(totalMs * 0.36)
+      ? Math.round(totalMs * 0.18)
       : 0;
-    const moveBudget = Math.max(segCount * 85, totalMs - pauseBudget);
-    const segBudget = Math.max(85, Math.round(moveBudget / segCount));
+    const moveBudget = Math.max(segCount * 16, totalMs - pauseBudget);
+    const segBudget = moveBudget / segCount;
 
     expanded.push({
       ...step,
@@ -842,17 +891,11 @@ function expandSequenceWithInbetweens(
     });
     primaryIndices.push(i);
 
-    let usedMove = segBudget;
     for (let c = 0; c < chain.length; c++) {
-      const isLastSub = c === chain.length - 1;
-      const subBudget = isLastSub
-        ? Math.max(85, moveBudget - usedMove)
-        : segBudget;
-      usedMove += subBudget;
       expanded.push({
         key: chain[c].key,
         holdMs: 0,
-        blendMs: subBudget,
+        blendMs: segBudget,
         cue: step.cue,
       });
       primaryIndices.push(i);
@@ -911,12 +954,13 @@ export function getAllPoseAssetUrls(gender: Gender): {
     }
   };
 
-  (Object.keys(KEYFRAME_SEQUENCES) as ExercisePoseId[]).forEach((poseId) => {
-    getPoseSequenceUrls(gender, poseId).forEach(addRemaining);
-  });
-
+  // Base static pose keyframes preload before dense sub-frames so cards & previews appear instantly
   Object.values(POSE_ASSET_MAP).forEach((assetKey) => {
     addRemaining(getAssetUrl(gender, assetKey));
+  });
+
+  (Object.keys(KEYFRAME_SEQUENCES) as ExercisePoseId[]).forEach((poseId) => {
+    getPoseSequenceUrls(gender, poseId).forEach(addRemaining);
   });
 
   return {
@@ -938,7 +982,7 @@ function cosineEase(t: number): number {
 /** Gentle whole-arc human acceleration/deceleration so stretches begin and settle organically */
 function easeWholeArc(p: number): number {
   const u = Math.max(0, Math.min(1, p));
-  return 0.35 * u + 0.65 * cosineEase(u);
+  return 0.18 * u + 0.82 * cosineEase(u);
 }
 
 interface MotionProfile {
@@ -1168,10 +1212,10 @@ const POSE_MOTION_PROFILES: Partial<Record<ExercisePoseId, MotionProfile>> = {
 };
 
 const BREATH_CYCLE_MS = 8000; // 4s calm inhale + 4s soft exhale
-const TARGET_FPS = 60;
-const FRAME_INTERVAL_MS = 1000 / TARGET_FPS; // ~16.67ms cap for uniform cadence across 60/90/120/144Hz screens
-const FRAME_EPSILON_MS = 0.5; // Tolerance so 60Hz displays never skip alternating frames
-const MAX_FRAME_DELTA_MS = 100; // Clamp lag or tab-switch spikes so poses never skip intermediate frames
+const MAX_FRAME_DELTA_MS = 80; // Clamp lag or tab-switch spikes so poses never skip intermediate frames
+const CANVAS_WIDTH_RATIO = 1.5; // Generous horizontal room for max-w-[134%] + calibrated offsetX
+const CANVAS_HEIGHT_RATIO = 1.12; // Generous vertical room for calibrated heights > 100%
+const MAX_CANVAS_DPR = 2.5; // Crisp Retina detail without excessive fill-rate cost
 
 /**
  * Uses the continuous zero-stutter timing computed by `expandSequenceWithInbetweens`
@@ -1258,17 +1302,103 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
   }, [isSequenceEnabled, sequence, sequenceSteps, baseKey]);
 
   const prefersReducedMotion = useReducedMotion();
-  const isCanvasMode = Boolean(isSequenceEnabled && sequence && sequenceSteps.length > 1);
+  const isLargeStage = size === 'hero' || size === 'workout';
+
+  // Zero-404 runtime discovery for drop-in .glb 3D rigs and 60fps .webm/.mov/.mp4 videos
+  const [mediaVersion, setMediaVersion] = useState(0);
+  const [failedMediaKinds, setFailedMediaKinds] = useState<Set<'model3d' | 'video'>>(
+    () => new Set()
+  );
+
+  useEffect(() => {
+    setFailedMediaKinds(new Set());
+  }, [gender, poseId]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeCharacterMedia(() => {
+      setMediaVersion((v) => v + 1);
+    });
+    void loadCharacterMediaManifest();
+    return unsubscribe;
+  }, []);
+
+  const activeMedia = React.useMemo(() => {
+    if (!isLargeStage) return null;
+    void mediaVersion;
+    return resolveCharacterMedia(gender, poseId, failedMediaKinds);
+  }, [isLargeStage, gender, poseId, failedMediaKinds, mediaVersion]);
+
+  const handleMediaFallback = useCallback((kind: 'model3d' | 'video') => {
+    setFailedMediaKinds((prev) => {
+      if (prev.has(kind)) return prev;
+      const next = new Set(prev);
+      next.add(kind);
+      return next;
+    });
+  }, []);
+
+  const [renderMode, setRenderMode] = useState<CharacterRenderMode>(() => currentRenderMode);
+  const [procedural3DFailed, setProcedural3DFailed] = useState(false);
+  const [unverifiedPoseFallback, setUnverifiedPoseFallback] = useState(false);
+
+  const webglAvailable = React.useMemo(() => probeWebGLSupport().supported, []);
+  const poseVerified3D = isPoseVerifiedFor3D(poseId);
+
+  useEffect(() => {
+    setUnverifiedPoseFallback(false);
+  }, [poseId, gender]);
+
+  useEffect(() => {
+    return subscribeRenderMode(() => {
+      setRenderMode(currentRenderMode);
+    });
+  }, []);
+
+  const handleProcedural3DFallback = useCallback(
+    (reason?: 'no-webgl' | 'load-error' | 'context-lost' | 'unverified-pose') => {
+      if (reason === 'unverified-pose') {
+        setUnverifiedPoseFallback(true);
+        return;
+      }
+      setProcedural3DFailed(true);
+    },
+    []
+  );
+
+  const canShow3DToggle = Boolean(
+    isLargeStage &&
+      !activeMedia &&
+      webglAvailable &&
+      !procedural3DFailed &&
+      poseVerified3D &&
+      !unverifiedPoseFallback
+  );
+
+  const useProcedural3D = Boolean(canShow3DToggle && renderMode === '3d');
+
+  const isFramerSequenceMode = Boolean(
+    !activeMedia &&
+      !useProcedural3D &&
+      isSequenceEnabled &&
+      sequence &&
+      sequenceSteps.length > 1
+  );
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const canvasMetricsRef = useRef<{ stageH: number; cssW: number; cssH: number; dpr: number }>({
-    stageH: 0,
-    cssW: 0,
-    cssH: 0,
-    dpr: 1,
-  });
-  const lastPaintRef = useRef<{ fromKey: string; toKey: string | null; t: number } | null>(null);
-  const lastDrawSigRef = useRef<string>('');
+  const canvasMetricsRef = useRef<{
+    stageW: number;
+    stageH: number;
+    canvasW: number;
+    canvasH: number;
+    dpr: number;
+  }>({ stageW: 0, stageH: 0, canvasW: 0, canvasH: 0, dpr: 1 });
+  const lastPaintArgsRef = useRef<{
+    fromKey: string;
+    toKey: string | null;
+    t: number;
+  } | null>(null);
+  const lastDrawnSigRef = useRef<string>('');
+
   const progressMsRef = useRef<number>(0);
   const lastIdentityRef = useRef<string>('');
   const lastActiveModeKindRef = useRef<'preview' | 'active'>('active');
@@ -1301,32 +1431,41 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
     areImageUrlsReady(requiredUrls)
   );
 
-  // Immediately prioritize & await decoded readiness for every frame of this pose
+  // Immediately prioritize, decode, and promote every frame of this pose to GPU ImageBitmaps
   useEffect(() => {
     const readyNow = areImageUrlsReady(requiredUrls);
     setIsImagesReady(readyNow);
-    if (readyNow) return;
 
     let cancelled = false;
-    const unsubscribe = subscribeImageCache(() => {
-      if (!cancelled && areImageUrlsReady(requiredUrls)) {
-        setIsImagesReady(true);
-      }
-    });
+    const unsubscribe = readyNow
+      ? () => {}
+      : subscribeImageCache(() => {
+          if (!cancelled && areImageUrlsReady(requiredUrls)) {
+            setIsImagesReady(true);
+          }
+        });
 
-    void preloadImageUrls(requiredUrls, 8, () => cancelled).then(() => {
-      if (!cancelled) {
-        setIsImagesReady(true);
-      }
-    });
+    if (isFramerSequenceMode) {
+      void warmImageBitmaps(requiredUrls, 8, () => cancelled).then(() => {
+        if (!cancelled) {
+          setIsImagesReady(true);
+        }
+      });
+    } else if (!readyNow) {
+      void preloadImageUrls(requiredUrls, 8, () => cancelled).then(() => {
+        if (!cancelled) {
+          setIsImagesReady(true);
+        }
+      });
+    }
 
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [requiredUrls]);
+  }, [requiredUrls, isFramerSequenceMode]);
 
-  // Precomputed frame geometry table (zero per-frame allocations during 60fps playback)
+  // Precomputed frame geometry table (zero per-frame allocations during native-VSync playback)
   const frameMetaMap = React.useMemo(() => {
     const map = new Map<string, { url: string; hPct: number; oxPct: number }>();
     uniqueKeys.forEach((fk) => {
@@ -1339,158 +1478,197 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
     return map;
   }, [gender, poseId, uniqueKeys]);
 
-  // Helper to sync Retina backing-store size to stage container dimensions
+  const frameMetaMapRef = useRef(frameMetaMap);
+  frameMetaMapRef.current = frameMetaMap;
+  const genderRef = useRef(gender);
+  genderRef.current = gender;
+  const poseIdRef = useRef(poseId);
+  poseIdRef.current = poseId;
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+
   const syncCanvasSize = React.useCallback((): boolean => {
-    const box = stageBoxRef.current;
     const canvas = canvasRef.current;
-    if (!box || !canvas) return false;
-    const rect = box.getBoundingClientRect();
-    const stageH = Math.max(1, Math.round(rect.height));
-    const cssH = stageH;
-    const cssW = Math.max(1, Math.round(stageH * 1.4));
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const backingW = Math.round(cssW * dpr);
-    const backingH = Math.round(cssH * dpr);
+    const stageEl = stageBoxRef.current;
+    if (!canvas || !stageEl) return false;
+
+    const rect = stageEl.getBoundingClientRect();
+    const fallbackDim = sizeRef.current === 'workout' ? 320 : 256;
+    const stageW = rect.width > 0 ? rect.width : fallbackDim;
+    const stageH = rect.height > 0 ? rect.height : fallbackDim;
+    const canvasW = stageW * CANVAS_WIDTH_RATIO;
+    const canvasH = stageH * CANVAS_HEIGHT_RATIO;
+    const dpr = Math.min(
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      MAX_CANVAS_DPR
+    );
+    const pixelW = Math.max(1, Math.round(canvasW * dpr));
+    const pixelH = Math.max(1, Math.round(canvasH * dpr));
+
     const prev = canvasMetricsRef.current;
-    if (
-      canvas.width !== backingW ||
-      canvas.height !== backingH ||
-      prev.stageH !== stageH ||
-      prev.dpr !== dpr
-    ) {
-      canvas.width = backingW;
-      canvas.height = backingH;
-      canvasMetricsRef.current = { stageH, cssW, cssH, dpr };
-      lastDrawSigRef.current = '';
-      return true;
+    const changed =
+      canvas.width !== pixelW ||
+      canvas.height !== pixelH ||
+      Math.abs(prev.stageW - stageW) > 0.25 ||
+      Math.abs(prev.stageH - stageH) > 0.25 ||
+      prev.dpr !== dpr;
+
+    if (changed) {
+      if (canvas.width !== pixelW) canvas.width = pixelW;
+      if (canvas.height !== pixelH) canvas.height = pixelH;
+      canvasMetricsRef.current = { stageW, stageH, canvasW, canvasH, dpr };
+      lastDrawnSigRef.current = '';
     }
-    return false;
+    return changed;
   }, []);
 
   /**
-   * Retina GPU exact linear RGBA frame compositor:
-   * - Single frame: direct crisp high-quality drawImage
-   * - Transition (0 < t < 1): draws departing frame at alpha (1 - t) with 'source-over',
-   *   then adds incoming frame at alpha (t) with Porter-Duff 'lighter' (plus).
-   *   Mathematically yields C = (1 - t)*A + t*B at every pixel:
-   *   * Overlapping torso/head/stool stays at EXACT 100.00% opacity (zero blinking/kırpma!)
-   *   * Moving limbs conserve exact 1.00 total visual weight (zero double-arm thickening!)
+   * Zero-React-render high-DPI GPU canvas compositor:
+   * - Draws directly from GPU-resident ImageBitmaps with zero React setState calls and zero DOM src swaps.
+   * - Uses mathematically exact premultiplied linear cross-dissolve (`source-over` at `1 - u` followed by
+   *   `lighter` at `u`) so stationary body/stool maintains 100.0% solid alpha with zero pulsing or haloing,
+   *   while moving limbs glide smoothly at the display's native 60/90/120/144Hz VSync refresh rate.
    */
-  const paintCanvas = React.useCallback(
-    (fromKey: string, toKey: string | null, t: number, force = false) => {
+  const paintCrossfade = React.useCallback(
+    (fromKey: string, toKey: string | null, t: number) => {
+      const clampedT = toKey && toKey !== fromKey ? Math.max(0, Math.min(1, t)) : 0;
+      lastPaintArgsRef.current = { fromKey, toKey, t: clampedT };
+
       const canvas = canvasRef.current;
       if (!canvas) return;
-      const curM = canvasMetricsRef.current;
-      if (
-        curM.stageH <= 0 ||
-        canvas.width !== Math.round(curM.cssW * curM.dpr) ||
-        canvas.height !== Math.round(curM.cssH * curM.dpr)
-      ) {
+      if (canvasMetricsRef.current.stageW <= 0) {
         syncCanvasSize();
       }
-      const { stageH, cssW, cssH, dpr } = canvasMetricsRef.current;
-      if (stageH <= 0 || canvas.width <= 0 || canvas.height <= 0) return;
+      const { stageW, stageH, canvasW, canvasH, dpr } = canvasMetricsRef.current;
+      if (stageW <= 0 || stageH <= 0) return;
 
-      const clampedT = toKey && toKey !== fromKey ? Math.max(0, Math.min(1, t)) : 0;
-      lastPaintRef.current = { fromKey, toKey, t: clampedT };
+      const isSingleFrom = !toKey || fromKey === toKey || clampedT <= 0.002;
+      const isSingleTo = !isSingleFrom && clampedT >= 0.998;
+      const effectiveFrom = isSingleTo && toKey ? toKey : fromKey;
+      const effectiveTo = isSingleFrom || isSingleTo ? null : toKey;
+      const effectiveU = effectiveTo ? clampedT : 0;
+      const quantU = effectiveTo ? Math.round(effectiveU * 255) : 0;
+      const drawSig = `${genderRef.current}|${poseIdRef.current}|${effectiveFrom}|${
+        effectiveTo ?? ''
+      }|${quantU}|${canvas.width}x${canvas.height}`;
+      if (drawSig === lastDrawnSigRef.current) return;
 
-      const drawSig = `${gender}|${poseId}|${side}|${fromKey}|${toKey ?? ''}|${Math.round(
-        clampedT * 1000
-      )}|${canvas.width}x${canvas.height}`;
-      if (!force && drawSig === lastDrawSigRef.current) {
-        return;
-      }
-
-      const ctx = canvas.getContext('2d');
+      const ctx = canvas.getContext('2d', { alpha: true });
       if (!ctx) return;
 
-      const drawKey = (key: string): boolean => {
-        const meta = frameMetaMap.get(key);
-        if (!meta) return false;
-        const img = getCachedImage(meta.url);
-        if (!img || !img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) {
-          return false;
-        }
-        let drawH = stageH * (meta.hPct / 100);
-        let drawW = drawH * (img.naturalWidth / img.naturalHeight);
-        const maxW = stageH * 1.34;
-        if (drawW > maxW) {
-          drawW = maxW;
-          drawH = maxW * (img.naturalHeight / img.naturalWidth);
-        }
-        const cx = cssW * 0.5 + stageH * (meta.oxPct / 100);
-        const dx = cx - drawW * 0.5;
-        const dy = stageH - drawH;
-        ctx.drawImage(img, dx, dy, drawW, drawH);
-        return true;
+      const resolveFrame = (frameKey: string) => {
+        const meta = frameMetaMapRef.current.get(frameKey);
+        const url = meta?.url ?? getAssetUrl(genderRef.current, frameKey);
+        const drawable = getCachedDrawable(url);
+        if (!drawable) return null;
+        const natW =
+          drawable instanceof HTMLImageElement ? drawable.naturalWidth : drawable.width;
+        const natH =
+          drawable instanceof HTMLImageElement ? drawable.naturalHeight : drawable.height;
+        if (natW <= 0 || natH <= 0) return null;
+        const hPct =
+          meta?.hPct ?? getFrameHeightPct(genderRef.current, poseIdRef.current, frameKey) ?? 88;
+        const oxPct =
+          meta?.oxPct ?? getCalibratedFrameOffsetX(genderRef.current, poseIdRef.current, frameKey);
+        return { drawable, natW, natH, hPct, oxPct };
       };
 
+      const drawResolved = (
+        resolved: NonNullable<ReturnType<typeof resolveFrame>>,
+        alpha: number,
+        compositeOp: GlobalCompositeOperation
+      ) => {
+        const aspect = resolved.natW / resolved.natH;
+        const targetH = stageH * (resolved.hPct / 100);
+        const maxW = stageW * 1.34;
+        let drawW = targetH * aspect;
+        let drawH = targetH;
+        if (drawW > maxW) {
+          drawW = maxW;
+          drawH = maxW / aspect;
+        }
+        const centerX = canvasW * 0.5 + stageW * (resolved.oxPct / 100);
+        const drawX = centerX - drawW * 0.5;
+        const drawY = canvasH - drawH;
+        ctx.globalCompositeOperation = compositeOp;
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(resolved.drawable, drawX, drawY, drawW, drawH);
+      };
+
+      const fromResolved = resolveFrame(effectiveFrom);
+      const toResolved = effectiveTo ? resolveFrame(effectiveTo) : null;
+      if (!fromResolved && !toResolved) return;
+
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, canvasW, canvasH);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
+
+      if (fromResolved && toResolved) {
+        // Exact premultiplied linear interpolation: (1 - u) * P0 + u * P1
+        drawResolved(fromResolved, 1 - effectiveU, 'source-over');
+        drawResolved(toResolved, effectiveU, 'lighter');
+      } else if (fromResolved) {
+        drawResolved(fromResolved, 1, 'source-over');
+      } else if (toResolved) {
+        drawResolved(toResolved, 1, 'source-over');
+      }
+
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;
-      ctx.clearRect(0, 0, cssW, cssH);
-
-      let painted = false;
-      if (!toKey || fromKey === toKey || clampedT <= 0.002) {
-        painted = drawKey(fromKey);
-      } else if (clampedT >= 0.998) {
-        painted = drawKey(toKey) || drawKey(fromKey);
-      } else {
-        const metaTo = frameMetaMap.get(toKey);
-        const imgTo = metaTo ? getCachedImage(metaTo.url) : undefined;
-        if (!imgTo || !imgTo.complete || imgTo.naturalWidth === 0) {
-          painted = drawKey(fromKey);
-        } else {
-          ctx.globalCompositeOperation = 'source-over';
-          ctx.globalAlpha = 1 - clampedT;
-          const okA = drawKey(fromKey);
-
-          ctx.globalCompositeOperation = 'lighter';
-          ctx.globalAlpha = Math.min(1, clampedT + 0.003);
-          const okB = drawKey(toKey);
-
-          ctx.globalCompositeOperation = 'source-over';
-          ctx.globalAlpha = 1;
-          painted = okA || okB;
-        }
-      }
-
-      if (painted) {
-        lastDrawSigRef.current = drawSig;
-      }
+      lastDrawnSigRef.current = drawSig;
     },
-    [frameMetaMap, gender, poseId, side, syncCanvasSize]
+    [syncCanvasSize]
   );
 
-  // Keep Retina canvas sized crisply on mount, side switch & container resize
+  // Keep canvas crisp on mount, pose/side/gender change, and responsive stage resizes
   useLayoutEffect(() => {
-    if (!isCanvasMode) return;
+    if (!isFramerSequenceMode) return;
+    canvasMetricsRef.current.stageW = 0;
+    lastDrawnSigRef.current = '';
     syncCanvasSize();
-    if (isImagesReady) {
-      const lp = lastPaintRef.current;
-      if (lp && frameMetaMap.has(lp.fromKey)) {
-        paintCanvas(lp.fromKey, lp.toKey, lp.t, true);
-      } else if (sequenceSteps[0]) {
-        paintCanvas(sequenceSteps[0].key, null, 0, true);
-      }
+    const firstKey = sequenceSteps[0]?.key ?? baseKey;
+    const prevArgs = lastPaintArgsRef.current;
+    if (prevArgs && frameMetaMapRef.current.has(prevArgs.fromKey)) {
+      paintCrossfade(prevArgs.fromKey, prevArgs.toKey, prevArgs.t);
+    } else {
+      paintCrossfade(firstKey, null, 0);
     }
-    const box = stageBoxRef.current;
-    if (!box || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      if (syncCanvasSize()) {
-        const lp = lastPaintRef.current;
-        if (lp && frameMetaMap.has(lp.fromKey)) {
-          paintCanvas(lp.fromKey, lp.toKey, lp.t, true);
-        } else if (sequenceSteps[0]) {
-          paintCanvas(sequenceSteps[0].key, null, 0, true);
-        }
+  }, [
+    isFramerSequenceMode,
+    gender,
+    poseId,
+    side,
+    baseKey,
+    sequenceSteps,
+    isImagesReady,
+    syncCanvasSize,
+    paintCrossfade,
+  ]);
+
+  useEffect(() => {
+    if (!isFramerSequenceMode) return;
+    const stageEl = stageBoxRef.current;
+    if (!stageEl) return;
+
+    const handleResize = () => {
+      if (syncCanvasSize() && lastPaintArgsRef.current) {
+        const { fromKey, toKey, t } = lastPaintArgsRef.current;
+        paintCrossfade(fromKey, toKey, t);
       }
-    });
-    ro.observe(box);
-    return () => ro.disconnect();
-  }, [isCanvasMode, isImagesReady, gender, poseId, side, syncCanvasSize, paintCanvas, frameMetaMap, sequenceSteps]);
+    };
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(handleResize);
+      ro.observe(stageEl);
+    }
+    window.addEventListener('resize', handleResize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [isFramerSequenceMode, gender, poseId, side, syncCanvasSize, paintCrossfade]);
 
   // Sync with external workout timer if user jumps, resets, or resumes saved session
   useEffect(() => {
@@ -1506,14 +1684,13 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
     }
   }, [remainingSec, totalDurationSec, modeKind]);
 
-  // 60fps continuous timeline interpolation engine
+  // 60fps continuous timeline interpolation engine driving Framer Motion cross-fade values
   useEffect(() => {
     const identityKey = `${gender}|${poseId}|${side}|${modeKind}|${targetReps ?? ''}|${
       totalDurationSec ?? ''
     }|${replayTrigger}`;
     if (lastIdentityRef.current !== identityKey) {
       lastIdentityRef.current = identityKey;
-      lastDrawSigRef.current = '';
       progressMsRef.current =
         modeKind === 'active' &&
         remainingSecRef.current !== undefined &&
@@ -1523,10 +1700,10 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
     }
 
     const setSingleVisible = (visibleKey: string) => {
-      paintCanvas(visibleKey, null, 0);
+      paintCrossfade(visibleKey, null, 0);
     };
 
-    if (!isCanvasMode || !sequence || sequenceSteps.length <= 1) {
+    if (!isFramerSequenceMode || !sequence || sequenceSteps.length <= 1) {
       setCueText(null);
       return;
     }
@@ -1570,14 +1747,20 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
       rawLoopMs += steps[i].holdMs + steps[i].blendMs;
     }
 
-    // For hold mode, entry happens ONCE at a calm, unhurried physiotherapist pace (~5.2-6.0s)
-    const rawHoldEntryMs = steps
+    // For hold mode, entry happens ONCE at a calm, unhurried physiotherapist pace (~5.2-6.0s),
+    // cleanly separating the brief grounded start rest from the whole-arc eased glide so motion
+    // accelerates smoothly from 0 velocity with uniform sub-frame speed across all frames.
+    const rawHoldStartRestMs = steps[0]?.holdMs ?? 0;
+    const rawHoldMoveMs = steps
       .slice(0, -1)
-      .reduce((acc, s) => acc + s.holdMs + s.blendMs, 0);
+      .reduce((acc, s, idx) => acc + (idx === 0 ? 0 : s.holdMs) + s.blendMs, 0);
+    const rawHoldEntryMs = rawHoldStartRestMs + rawHoldMoveMs;
     const targetHoldEntryMs = Math.min(6000, Math.max(4600, totalPhaseMs * 0.34));
     const holdEntryScale =
       rawHoldEntryMs > 0 ? targetHoldEntryMs / rawHoldEntryMs : 1;
-    const holdEntryTotalMs = rawHoldEntryMs * holdEntryScale;
+    const holdStartRestMs = rawHoldStartRestMs * holdEntryScale;
+    const holdMoveTotalMs = Math.max(1, rawHoldMoveMs * holdEntryScale);
+    const holdEntryTotalMs = holdStartRestMs + holdMoveTotalMs;
 
     // Preview mode:
     // - Cyclic poses (shoulder_roll, cat_cow, ankle_circle) loop smoothly at a calm, slow human tempo
@@ -1588,9 +1771,9 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
     const previewPeakHoldMs = 2600;
     const previewOutMs = 4600;
     const previewInScale =
-      rawHoldEntryMs > 0 ? previewInMs / rawHoldEntryMs : 1;
+      rawHoldMoveMs > 0 ? previewInMs / rawHoldMoveMs : 1;
     const previewOutScale =
-      rawHoldEntryMs > 0 ? previewOutMs / rawHoldEntryMs : 1;
+      rawHoldMoveMs > 0 ? previewOutMs / rawHoldMoveMs : 1;
     const previewPingPongCycleMs =
       previewStartRestMs + previewInMs + previewPeakHoldMs + previewOutMs;
 
@@ -1656,11 +1839,11 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
       toKey: string,
       u: number
     ): number => {
-      paintCanvas(fromKey, toKey, u);
+      paintCrossfade(fromKey, toKey, u);
       return 0;
     };
 
-    /** Evaluates weighted step-timeline forward (0 -> N-1) with continuous 100% fluid GPU glide */
+    /** Evaluates weighted step-timeline forward (0 -> N-1) with continuous 100% uniform GPU glide */
     const paintWeightedForward = (
       elapsedMs: number,
       scale: number,
@@ -1669,7 +1852,8 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
       let rem = elapsedMs / Math.max(0.01, scale);
       let stepIdx = steps.length - 1;
       for (let i = 0; i < steps.length - 1; i++) {
-        const seg = steps[i].holdMs + steps[i].blendMs;
+        const segHold = skipStartHold && i === 0 ? 0 : steps[i].holdMs;
+        const seg = segHold + steps[i].blendMs;
         if (rem < seg) {
           stepIdx = i;
           break;
@@ -1682,9 +1866,10 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
         setSingleVisible(step.key);
         return stepIdx;
       }
-      const segRealMs = (step.holdMs + step.blendMs) * scale;
+      const holdDesignMs = skipStartHold && stepIdx === 0 ? 0 : step.holdMs;
+      const segRealMs = (holdDesignMs + step.blendMs) * scale;
       const remRealMs = rem * scale;
-      const holdRealMs = !skipStartHold && stepIdx === 0 ? step.holdMs * scale : 0;
+      const holdRealMs = holdDesignMs * scale;
       const blendRealMs = Math.max(1, segRealMs - holdRealMs);
       if (remRealMs <= holdRealMs) {
         setSingleVisible(step.key);
@@ -1695,12 +1880,12 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
       return remRealMs >= holdRealMs + blendRealMs * 0.5 ? nextIdx : stepIdx;
     };
 
-    /** Evaluates weighted step-timeline in reverse (N-1 -> 0) with continuous 100% fluid GPU glide */
+    /** Evaluates weighted step-timeline in reverse (N-1 -> 0) with continuous 100% uniform GPU glide */
     const paintWeightedReverse = (elapsedMs: number, scale: number): number => {
       let rem = elapsedMs / Math.max(0.01, scale);
       let segIdx = 0;
       for (let i = steps.length - 2; i >= 0; i--) {
-        const seg = steps[i].holdMs + steps[i].blendMs;
+        const seg = (i === 0 ? 0 : steps[i].holdMs) + steps[i].blendMs;
         if (rem < seg) {
           segIdx = i;
           break;
@@ -1710,7 +1895,10 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
       const step = steps[segIdx];
       const fromIdx = segIdx + 1;
       const toIdx = segIdx;
-      const segRealMs = Math.max(1, (step.holdMs + step.blendMs) * scale);
+      const segRealMs = Math.max(
+        1,
+        ((segIdx === 0 ? 0 : step.holdMs) + step.blendMs) * scale
+      );
       const remRealMs = rem * scale;
       const u = remRealMs / segRealMs;
       paintBlend(steps[fromIdx].key, steps[toIdx].key, u);
@@ -1978,9 +2166,16 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
         return;
       }
 
-      const easedEntryMs =
-        easeWholeArc(elapsedMs / Math.max(1, holdEntryTotalMs)) * holdEntryTotalMs;
-      const activeCueStep = paintWeightedForward(easedEntryMs, holdEntryScale, false);
+      let activeCueStep = 0;
+      if (elapsedMs <= holdStartRestMs) {
+        setSingleVisible(steps[0].key);
+        activeCueStep = 0;
+      } else {
+        const moveElapsed = elapsedMs - holdStartRestMs;
+        const easedMoveMs =
+          easeWholeArc(moveElapsed / Math.max(1, holdMoveTotalMs)) * holdMoveTotalMs;
+        activeCueStep = paintWeightedForward(easedMoveMs, holdEntryScale, true);
+      }
 
       const breathPhase = applyKinematicMotion(elapsedMs, {
         blendImpulse: 0,
@@ -2007,34 +2202,23 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
       return;
     }
 
-    let lastRenderTime: number | null = null;
     let lastFrameTime: number | null = null;
     let rafId = 0;
 
+    // Native display VSync loop (60/90/120/144Hz) with zero software frame-skip judder
     const tick = (now: number) => {
-      if (lastRenderTime === null || lastFrameTime === null) {
-        lastRenderTime = now;
+      if (lastFrameTime === null) {
         lastFrameTime = now;
       } else {
-        const sinceCap = now - lastRenderTime;
-        if (sinceCap < FRAME_INTERVAL_MS - FRAME_EPSILON_MS) {
-          rafId = window.requestAnimationFrame(tick);
-          return;
-        }
         const rawDelta = Math.max(0, now - lastFrameTime);
         const clampedDelta = Math.min(rawDelta, MAX_FRAME_DELTA_MS);
         progressMsRef.current += clampedDelta;
         lastFrameTime = now;
-        lastRenderTime =
-          rawDelta > MAX_FRAME_DELTA_MS
-            ? now
-            : now - (sinceCap >= FRAME_INTERVAL_MS ? sinceCap % FRAME_INTERVAL_MS : 0);
       }
 
       const nextElapsed = progressMsRef.current;
       applyTimeline(nextElapsed);
 
-      // Keep capped 60fps RAF alive through static holds so breathing & exhale micro-settle stay consistent
       const shouldContinue = isPreviewMode
         ? true
         : isRepsMode
@@ -2053,7 +2237,7 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
       window.cancelAnimationFrame(rafId);
     };
   }, [
-    isCanvasMode,
+    isFramerSequenceMode,
     sequence,
     expandedSeq,
     sequenceSteps,
@@ -2069,7 +2253,7 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
     replayTrigger,
     prefersReducedMotion,
     isImagesReady,
-    paintCanvas,
+    paintCrossfade,
   ]);
 
   const sizeClasses: Record<NonNullable<CharacterPoseProps['size']>, string> = {
@@ -2079,7 +2263,42 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
     workout: 'w-72 h-72 sm:w-80 sm:h-80',
   };
 
-  const isLargeStage = size === 'hero' || size === 'workout';
+  const isStageVisible = Boolean(activeMedia) || useProcedural3D || isImagesReady;
+
+  const handleExternalMediaStatus = useCallback(
+    (status: CharacterPlaybackStatus) => {
+      statusCallbackRef.current?.(status);
+      setIsSettledHold(status.phase === 'holding' || status.phase === 'done');
+      if (animateMode === 'idle') {
+        setCueText(null);
+      } else if (animateMode === 'preview') {
+        setCueText(
+          status.stepCue ? `Önizleme · ${status.stepCue}` : 'Önizleme · Hareketi izle'
+        );
+      } else if (status.phase === 'done' && status.totalReps) {
+        setCueText(`${status.totalReps} tekrar tamamlandı`);
+      } else if (status.currentRep && status.totalReps) {
+        setCueText(
+          status.stepCue
+            ? `Tekrar ${status.currentRep}/${status.totalReps} · ${status.stepCue}`
+            : `Tekrar ${status.currentRep}/${status.totalReps}`
+        );
+      } else if (status.phase === 'holding') {
+        const breathLabel =
+          status.breathPhase === 'inhale'
+            ? 'Derin nefes al · Göğsü aç'
+            : 'Yavaşça ver · Kasları bırak';
+        setCueText(
+          status.holdRemainingSec !== undefined
+            ? `${breathLabel} · ${status.holdRemainingSec} sn`
+            : breathLabel
+        );
+      } else if (status.stepCue) {
+        setCueText(status.stepCue);
+      }
+    },
+    [animateMode]
+  );
 
   const stage = (
     <div
@@ -2097,9 +2316,47 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
         />
       )}
 
-      {/* Rock-Steady 60fps Floor-Anchored Constant-Scale Sprite Stage */}
+      {/* Clean 3B / 2B view switcher on large interactive stages (only when WebGL + verified 3D pose available) */}
+      {canShow3DToggle && (
+        <div
+          role="group"
+          aria-label="Karakter görünüm modu"
+          className="absolute top-1.5 right-1.5 z-30 inline-flex items-center rounded-full bg-[#FFFDFB] border border-[#2D1E18]/12 p-0.5 shadow-xs"
+        >
+          <button
+            type="button"
+            onClick={() => setGlobalRenderMode('3d')}
+            className={`px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide transition-colors cursor-pointer ${
+              renderMode === '3d'
+                ? 'bg-[#C85A32] text-white'
+                : 'text-[#6B574E] hover:text-[#2D1E18]'
+            }`}
+          >
+            3B
+          </button>
+          <button
+            type="button"
+            onClick={() => setGlobalRenderMode('2d')}
+            className={`px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide transition-colors cursor-pointer ${
+              renderMode === '2d'
+                ? 'bg-[#C85A32] text-white'
+                : 'text-[#6B574E] hover:text-[#2D1E18]'
+            }`}
+          >
+            2B
+          </button>
+        </div>
+      )}
+
+      {/* Rock-Steady Native-VSync Floor-Anchored 3D Clay / Video / 2D Stage */}
       <motion.div
-        key={isLargeStage ? `${gender}-${poseId}-${side}` : 'static-stage'}
+        key={
+          useProcedural3D
+            ? 'procedural-3d-stage'
+            : isLargeStage
+            ? `${gender}-${poseId}-${side}`
+            : 'static-stage'
+        }
         role="img"
         aria-label={
           gender === 'male'
@@ -2111,10 +2368,10 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
             ? prefersReducedMotion
               ? { opacity: 0 }
               : { opacity: 0, y: 4 }
-            : { opacity: isImagesReady ? 1 : 0 }
+            : { opacity: isStageVisible ? 1 : 0 }
         }
         animate={
-          isImagesReady
+          isStageVisible
             ? { opacity: 1, y: 0 }
             : isLargeStage && !prefersReducedMotion
             ? { opacity: 0, y: 4 }
@@ -2124,54 +2381,111 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
         className="relative z-10 w-full h-full"
       >
         <div
-          className={`relative w-full h-full ${isLeft ? '-scale-x-100' : ''}`}
+          className={`relative w-full h-full ${
+            isLeft && !useProcedural3D ? '-scale-x-100' : ''
+          }`}
         >
           <div
             ref={stageBoxRef}
-            className="relative w-full h-full origin-bottom drop-shadow-[0_8px_14px_rgba(45,30,24,0.08)]"
+            className={`relative w-full h-full origin-bottom ${
+              useProcedural3D ? '' : 'drop-shadow-[0_8px_14px_rgba(45,30,24,0.08)]'
+            }`}
           >
-            {isCanvasMode ? (
+            {activeMedia?.kind === 'model3d' ? (
+              <Suspense fallback={null}>
+                <LazyCharacterModel3D
+                  asset={activeMedia}
+                  poseId={poseId}
+                  animateMode={animateMode}
+                  targetReps={targetReps}
+                  totalDurationSec={totalDurationSec}
+                  remainingSec={remainingSec}
+                  replayTrigger={replayTrigger}
+                  prefersReducedMotion={Boolean(prefersReducedMotion)}
+                  onPlaybackStatusChange={handleExternalMediaStatus}
+                  onFallback={() => handleMediaFallback('model3d')}
+                />
+              </Suspense>
+            ) : activeMedia?.kind === 'video' ? (
+              <CharacterVideoPlayer
+                asset={activeMedia}
+                animateMode={animateMode}
+                targetReps={targetReps}
+                totalDurationSec={totalDurationSec}
+                remainingSec={remainingSec}
+                replayTrigger={replayTrigger}
+                prefersReducedMotion={Boolean(prefersReducedMotion)}
+                onPlaybackStatusChange={handleExternalMediaStatus}
+                onFallback={() => handleMediaFallback('video')}
+              />
+            ) : useProcedural3D ? (
+              <Suspense fallback={null}>
+                <LazyProceduralCharacter3D
+                  gender={gender}
+                  poseId={poseId}
+                  side={side}
+                  animateMode={animateMode}
+                  targetReps={targetReps}
+                  totalDurationSec={totalDurationSec}
+                  remainingSec={remainingSec}
+                  replayTrigger={replayTrigger}
+                  prefersReducedMotion={Boolean(prefersReducedMotion)}
+                  onPlaybackStatusChange={handleExternalMediaStatus}
+                  onStepIndexChange={setActivePrimaryDotIdx}
+                  onFallback={handleProcedural3DFallback}
+                />
+              </Suspense>
+            ) : isFramerSequenceMode ? (
               <canvas
                 ref={canvasRef}
                 aria-hidden="true"
-                className="absolute left-1/2 -translate-x-1/2 bottom-0 w-[140%] h-full pointer-events-none"
+                className="absolute left-1/2 -translate-x-1/2 bottom-0 w-[150%] h-[112%] pointer-events-none"
               />
             ) : (
               (() => {
                 const calibratedHeight = getFrameHeightPct(gender, poseId, baseKey);
                 const offsetX = getCalibratedFrameOffsetX(gender, poseId, baseKey);
                 return (
-                  <img
-                    key={`${gender}-${baseKey}`}
-                    src={getAssetUrl(gender, baseKey)}
-                    alt=""
-                    aria-hidden="true"
-                    loading="eager"
-                    decoding="sync"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                    style={{
-                      ...(offsetX !== 0 && size !== 'thumb'
-                        ? { left: `calc(50% + ${offsetX}%)` }
-                        : {}),
-                      ...(calibratedHeight && size !== 'thumb'
-                        ? { height: `${calibratedHeight}%` }
-                        : {}),
-                    }}
-                    className={`absolute left-1/2 -translate-x-1/2 bottom-0 object-contain object-bottom pointer-events-none ${
-                      calibratedHeight && size !== 'thumb'
-                        ? 'w-auto max-w-[134%]'
-                        : 'max-h-[94%] max-w-[94%] w-auto h-auto'
-                    }`}
-                  />
+                  <AnimatePresence initial={false}>
+                    <motion.img
+                      key={`${gender}-${baseKey}`}
+                      src={getAssetUrl(gender, baseKey)}
+                      alt=""
+                      aria-hidden="true"
+                      loading="eager"
+                      decoding="sync"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={
+                        prefersReducedMotion ? REDUCED_FADE_TRANSITION : CROSSFADE_TRANSITION
+                      }
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                      style={{
+                        ...(offsetX !== 0 && size !== 'thumb'
+                          ? { left: `calc(50% + ${offsetX}%)` }
+                          : {}),
+                        ...(calibratedHeight && size !== 'thumb'
+                          ? { height: `${calibratedHeight}%` }
+                          : {}),
+                        willChange: 'opacity',
+                      }}
+                      className={`absolute left-1/2 -translate-x-1/2 bottom-0 object-contain object-bottom pointer-events-none ${
+                        calibratedHeight && size !== 'thumb'
+                          ? 'w-auto max-w-[134%]'
+                          : 'max-h-[94%] max-w-[94%] w-auto h-auto'
+                      }`}
+                    />
+                  </AnimatePresence>
                 );
               })()
             )}
           </div>
 
-          {/* Subtle Editorial Motion Direction Vector (auto-mirrored for left/right sides) */}
-          {showMotionCues && isSequenceEnabled && sequence && (
+          {/* Subtle Editorial Motion Direction Vector (2D mode only; keeps 3D viewport unobstructed) */}
+          {showMotionCues && isSequenceEnabled && sequence && !useProcedural3D && (
             <MotionDirectionCue
               poseId={poseId as ExercisePoseId}
               isSettledHold={isSettledHold}
@@ -2187,7 +2501,12 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
     return stage;
   }
 
-  const totalStepsCount = isSequenceEnabled && expandedSeq ? expandedSeq.primaryCount : 0;
+  const totalStepsCount =
+    isSequenceEnabled && useProcedural3D
+      ? 3
+      : isSequenceEnabled && expandedSeq
+      ? expandedSeq.primaryCount
+      : 0;
   const activeDotIdx = activePrimaryDotIdx;
 
   return (

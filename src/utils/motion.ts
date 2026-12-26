@@ -45,6 +45,18 @@ export const REDUCED_FADE_TRANSITION: Transition = {
   ease: 'easeOut',
 };
 
+/** Smooth overlapping opacity cross-fade for 2D pose and exercise character swaps */
+export const CROSSFADE_TRANSITION: Transition = {
+  duration: 0.32,
+  ease: [0.4, 0, 0.2, 1],
+};
+
+/** Calm overlapping cross-fade for WorkoutScreen phase, side, and exercise transitions */
+export const CHARACTER_CROSSFADE_TRANSITION: Transition = {
+  duration: 0.38,
+  ease: [0.4, 0, 0.2, 1],
+};
+
 export function springOrReduced(
   prefersReduced: boolean | null,
   spring: Transition = GENTLE_SPRING

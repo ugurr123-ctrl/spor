@@ -38,7 +38,7 @@ import {
   SessionRecord,
   WeekdayKey,
 } from './types';
-import { loadAppState, saveAppState } from './utils/storage';
+import { deleteSessionRecordById, loadAppState, saveAppState } from './utils/storage';
 
 interface ProgramDraft {
   programId: string | 'new';
@@ -74,15 +74,11 @@ export default function App() {
     const secondaryAssets = getAllPoseAssetUrls(secondaryGender);
 
     void (async () => {
-      await preloadImageUrls(activeAssets.priorityUrls, 8, isCancelled);
+      await preloadImageUrls(activeAssets.priorityUrls, 10, isCancelled);
       if (cancelled) return;
       await preloadImageUrls(activeAssets.remainingUrls, 6, isCancelled);
       if (cancelled) return;
-      await preloadImageUrls(
-        [...secondaryAssets.priorityUrls, ...secondaryAssets.remainingUrls],
-        3,
-        isCancelled
-      );
+      await preloadImageUrls(secondaryAssets.priorityUrls, 4, isCancelled);
     })();
 
     return () => {
@@ -528,6 +524,13 @@ export default function App() {
             gender={state.gender}
             history={state.history}
             onBack={popRoute}
+            onDeleteRecord={(recordId) => {
+              setState((prev) => ({
+                ...prev,
+                history: deleteSessionRecordById(prev.history, recordId),
+              }));
+              showToast('Seans kaydı silindi.');
+            }}
           />
         );
 

@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {verifyModelDirectory} from './scripts/verify-models.mjs';
 
 export default defineConfig(() => {
   return {
@@ -25,6 +26,19 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+        },
+      },
+      {
+        name: 'verify-esne-glb-models',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const publicModels = path.resolve(__dirname, 'public/assets/models');
+          const distModels = path.resolve(__dirname, 'dist/assets/models');
+          verifyModelDirectory(publicModels, 'public');
+          verifyModelDirectory(distModels, 'dist');
         },
       },
     ],

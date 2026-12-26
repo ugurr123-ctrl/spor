@@ -11,7 +11,6 @@ import {
   Volume2,
   Wind,
 } from 'lucide-react';
-import { CharacterPose } from '../components/CharacterPose';
 import { CHARACTER_SPRING, CUE_SPRING, springOrReduced } from '../utils/motion';
 import {
   Gender,
@@ -63,16 +62,20 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#2D1E18]">Profil</h1>
           <p className="text-sm text-[#6B574E] mt-1">
-            {gender === 'male' ? 'Erkek karakter ve deneyim aktif' : 'Kadın karakter ve deneyim aktif'}
+            {gender === 'male' ? 'Erkek 3B karakter aktif' : 'Kadın 3B karakter aktif'}
           </p>
         </div>
-        <CharacterPose
-          gender={gender}
-          poseId="shoulder_open"
-          archColor="petrol"
-          size="card"
-          className="w-28 h-28 shrink-0"
-        />
+        <div className="relative w-28 h-28 shrink-0 flex items-end justify-center">
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-2 bottom-0 top-3 rounded-t-full bg-[#E3EEEC]"
+          />
+          <img
+            src={`/assets/characters/${gender}-rest-v2.png`}
+            alt={gender === 'male' ? 'Erkek 3B karakter önizlemesi' : 'Kadın 3B karakter önizlemesi'}
+            className="relative z-10 h-[96%] w-auto object-contain mix-blend-multiply select-none"
+          />
+        </div>
       </div>
 
       <div className="space-y-3">
@@ -145,11 +148,14 @@ export const SelectCharacterScreen: React.FC<SelectCharacterScreenProps> = ({
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const [selected, setSelected] = useState<Gender>(currentGender);
-  const [angle, setAngle] = useState<'0' | '45' | '315'>('45');
+  const [angle, setAngle] = useState<'rest' | '0' | '45' | '315'>('rest');
 
   const rotateAngle = () => {
-    setAngle((prev) => (prev === '45' ? '0' : prev === '0' ? '315' : '45'));
+    setAngle((prev) =>
+      prev === 'rest' ? '45' : prev === '45' ? '0' : prev === '0' ? '315' : 'rest'
+    );
   };
+  const angleLabel = angle === 'rest' ? '3B Model' : `${angle}°`;
 
   return (
     <div className="px-4 sm:px-6 lg:px-8 pt-4 pb-10 max-w-2xl mx-auto">
@@ -172,7 +178,7 @@ export const SelectCharacterScreen: React.FC<SelectCharacterScreenProps> = ({
           className="px-3 py-1.5 rounded-xl bg-[#FAF4EE] hover:bg-[#F9EAE4] text-xs font-semibold text-[#2D1E18] flex items-center gap-1.5 cursor-pointer"
         >
           <RotateCw className="w-3.5 h-3.5" />
-          <span>Açıyı çevir ({angle}°)</span>
+          <span>Açıyı çevir ({angleLabel})</span>
         </button>
       </div>
       <p className="text-sm text-[#6B574E] mt-1 mb-6">
@@ -183,7 +189,10 @@ export const SelectCharacterScreen: React.FC<SelectCharacterScreenProps> = ({
       <div className="grid grid-cols-2 gap-3.5 mb-5">
         {(['male', 'female'] as Gender[]).map((g) => {
           const active = selected === g;
-          const imgSrc = `/assets/characters/${g}-${angle}.png`;
+          const imgSrc =
+            angle === 'rest'
+              ? `/assets/characters/${g}-rest-v2.png`
+              : `/assets/characters/${g}-${angle}.png`;
           return (
             <motion.button
               key={g}
@@ -220,7 +229,11 @@ export const SelectCharacterScreen: React.FC<SelectCharacterScreenProps> = ({
                         : { opacity: 0, scale: 0.97, y: -4 }
                     }
                     transition={springOrReduced(prefersReducedMotion, CHARACTER_SPRING)}
-                    className="h-[92%] w-auto object-contain drop-shadow-[0_6px_12px_rgba(45,30,24,0.08)]"
+                    className={`h-[92%] w-auto object-contain ${
+                      angle === 'rest'
+                        ? 'mix-blend-multiply'
+                        : 'drop-shadow-[0_6px_12px_rgba(45,30,24,0.08)]'
+                    }`}
                   />
                 </AnimatePresence>
               </motion.div>

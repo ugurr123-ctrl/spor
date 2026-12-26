@@ -9,6 +9,7 @@ import {
   Play,
   SkipBack,
   SkipForward,
+  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import {
 import { EXERCISE_MAP, PREP_SECONDS, SIDE_SWITCH_SECONDS } from '../data/exercises';
 import { IncompleteSession, SessionRecord, SoundSettings } from '../types';
 import {
+  CHARACTER_CROSSFADE_TRANSITION,
   CHARACTER_SPRING,
   CUE_SPRING,
   GENTLE_SPRING,
@@ -35,7 +37,12 @@ import {
   subscribeSpeaking,
   triggerFeedback,
 } from '../utils/audioHaptics';
-import { formatTimerMMSS, toLocalDateISO } from '../utils/storage';
+import {
+  formatDurationShort,
+  formatTimerMMSS,
+  isShortOrEmptySession,
+  toLocalDateISO,
+} from '../utils/storage';
 
 interface WorkoutScreenProps {
   initialSession: IncompleteSession;
@@ -622,13 +629,21 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
     });
   };
 
-  const handleEndSessionEarly = () => {
-    if (sessionRef.current.activeElapsedSec === 0 && sessionRef.current.completedMovements === 0) {
-      onDiscardAndExit();
-    } else {
-      finishWorkout(sessionRef.current, true);
-    }
+  const handleDiscardWithoutSaving = () => {
+    if (hasFinishedRef.current) return;
+    hasFinishedRef.current = true;
+    stopCoachingSpeech();
+    onDiscardAndExit();
   };
+
+  const handleSavePartialSession = () => {
+    finishWorkout(sessionRef.current, true);
+  };
+
+  const isLowProgressExit = isShortOrEmptySession(
+    session.completedMovements,
+    session.activeElapsedSec
+  );
 
   const coachingCue =
     session.gender === 'male' ? currentExercise.cueMale : currentExercise.cueFemale;
@@ -695,193 +710,121 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
         </div>
       </header>
 
-      {/* Center Stage */}
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.main
-          key={`${session.currentIndex}-${session.phase}-${session.side}`}
-          initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.985 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.985 }}
-          transition={springOrReduced(prefersReducedMotion, GENTLE_SPRING)}
-          className="flex-1 flex flex-col items-center justify-center text-center py-4"
-        >
-        {session.phase === 'prep' ? (
-          <>
-            <div className="flex flex-wrap items-center justify-center gap-2 mb-2">
-              <span className="px-3.5 py-1 rounded-full bg-[#E3EEEC] text-xs font-bold text-[#2D1E18]">
-                Hazırlık
-              </span>
-              <span className="px-3.5 py-1 rounded-full bg-[#FAF4EE] text-xs font-semibold text-[#6B574E] tabular-nums">
-                {currentExercise.mode === 'reps'
-                  ? `${currentItem.reps ?? currentExercise.defaultReps ?? 4} yavaş tekrar`
-                  : `${currentItem.durationSec} sn sabit dur`}
-              </span>
-              {currentExercise.bilateral && (
-                <span className="px-3.5 py-1 rounded-full bg-[#F9EAE4] text-xs font-semibold text-[#2D1E18]">
-                  Sağ taraf ile başla
-                </span>
-              )}
-            </div>
-
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#2D1E18] tracking-tight">
-              {currentExercise.name}
-            </h1>
-
-            <div className="my-2 flex items-center justify-center">
-              <CharacterPose
-                gender={session.gender}
-                poseId={currentExercise.poseId}
-                side={currentExercise.bilateral ? 'right' : 'none'}
-                archColor="petrol"
-                size="hero"
-                showMotionCues
-                animateMode={isPaused ? 'paused' : 'preview'}
-              />
-            </div>
-
-            {/* Structured Pre-Movement Briefing Card */}
-            <div className="w-full max-w-md rounded-2xl bg-[#FAF4EE] border border-[#2D1E18]/8 px-4 py-3.5 text-left mb-3 space-y-2">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#C85A32]">
-                Harekete başlamadan önce
-              </p>
-              <p className="text-xs sm:text-sm text-[#2D1E18] leading-relaxed">
-                <span className="font-bold">Duruş: </span>
-                {currentExercise.setupText}
-              </p>
-              <ol className="space-y-1.5 pt-0.5">
-                {currentExercise.prepSteps.map((step, i) => (
-                  <li
-                    key={i}
-                    className="flex items-start gap-2 text-xs sm:text-sm text-[#6B574E] leading-relaxed"
-                  >
-                    <span className="w-5 h-5 rounded-full bg-white border border-[#2D1E18]/10 text-[#C85A32] font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
-                      {i + 1}
+      {/* Center Stage with Persistent Overlapping Framer Motion Character Cross-Fade */}
+      <main className="flex-1 flex flex-col items-center justify-center text-center py-4">
+        {/* Phase Header & Movement Title */}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={`hdr-${session.currentIndex}-${session.phase}-${session.side}`}
+            initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={springOrReduced(prefersReducedMotion, CUE_SPRING)}
+            className="flex flex-col items-center"
+          >
+            {session.phase === 'prep' ? (
+              <>
+                <div className="flex flex-wrap items-center justify-center gap-2 mb-2">
+                  <span className="px-3.5 py-1 rounded-full bg-[#E3EEEC] text-xs font-bold text-[#2D1E18]">
+                    Hazırlık
+                  </span>
+                  <span className="px-3.5 py-1 rounded-full bg-[#FAF4EE] text-xs font-semibold text-[#6B574E] tabular-nums">
+                    {currentExercise.mode === 'reps'
+                      ? `${currentItem.reps ?? currentExercise.defaultReps ?? 4} yavaş tekrar`
+                      : `${currentItem.durationSec} sn sabit dur`}
+                  </span>
+                  {currentExercise.bilateral && (
+                    <span className="px-3.5 py-1 rounded-full bg-[#F9EAE4] text-xs font-semibold text-[#2D1E18]">
+                      Sağ taraf ile başla
                     </span>
-                    <span>{step}</span>
-                  </li>
-                ))}
-              </ol>
-              <div className="pt-2 mt-1 border-t border-[#2D1E18]/8 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] sm:text-xs">
-                <p className="text-[#2D1E18]/85 leading-snug">
-                  <span className="font-bold text-[#2E6F68]">Hissedeceğin bölge: </span>
-                  {currentExercise.feelZone}
-                </p>
-                <p className="text-[#6B574E] leading-snug">
-                  <span className="font-bold text-[#C85A32]">Dikkat: </span>
-                  {currentExercise.avoidTip}
-                </p>
-              </div>
-            </div>
+                  )}
+                </div>
+                <h1 className="text-2xl sm:text-3xl font-bold text-[#2D1E18] tracking-tight">
+                  {currentExercise.name}
+                </h1>
+              </>
+            ) : session.phase === 'side_switch' ? (
+              <>
+                <h1 className="text-2xl sm:text-3xl font-bold text-[#2D1E18] tracking-tight">
+                  {currentExercise.name}
+                </h1>
+                <span className="mt-2 px-4 py-1.5 rounded-full bg-[#F9EAE4] text-sm font-bold text-[#2D1E18]">
+                  Taraf değiştir
+                </span>
+              </>
+            ) : (
+              <>
+                <h1 className="text-2xl sm:text-3xl font-bold text-[#2D1E18] tracking-tight">
+                  {currentExercise.name}
+                </h1>
+                <div className="mt-2 min-h-[28px] flex flex-wrap items-center justify-center gap-2">
+                  {currentExercise.bilateral && (
+                    <span className="px-4 py-1 rounded-full bg-[#F9EAE4] text-xs font-bold text-[#2D1E18]">
+                      {session.side === 'left' ? 'Sol taraf' : 'Sağ taraf'}
+                    </span>
+                  )}
+                  {currentExercise.mode === 'reps' && session.remainingReps !== undefined ? (
+                    <span className="px-4 py-1 rounded-full bg-[#E3EEEC] text-xs font-bold text-[#2D1E18] tabular-nums">
+                      {(() => {
+                        const total = currentItem.reps ?? currentExercise.defaultReps ?? 10;
+                        const remaining =
+                          livePlaybackRep !== null
+                            ? Math.max(1, total - livePlaybackRep + 1)
+                            : session.remainingReps;
+                        return `Kalan tekrar: ${remaining} / ${total}`;
+                      })()}
+                    </span>
+                  ) : (
+                    <span className="px-4 py-1 rounded-full bg-[#E3EEEC] text-xs font-bold text-[#2D1E18] tabular-nums">
+                      Sabit dur · {session.remainingSec} sn
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
+          </motion.div>
+        </AnimatePresence>
 
-            <p className="text-xs font-medium text-[#6B574E] mb-0.5">
-              {isPaused ? 'Okumak için duraklatıldı' : 'Başlamaya kalan'}
-            </p>
-            <div className="text-4xl sm:text-5xl font-extrabold text-[#2D1E18] tabular-nums tracking-tight mb-3">
-              {formatTimerMMSS(session.remainingSec)}
-            </div>
-
-            <div className="w-full max-w-md flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setIsPaused((p) => !p)}
-                className="flex-1 h-12 rounded-2xl bg-[#FAF4EE] hover:bg-[#F2E5DC] text-[#2D1E18] font-semibold text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                {isPaused ? (
-                  <>
-                    <Play className="w-4 h-4 fill-current" />
-                    <span>Devam et</span>
-                  </>
-                ) : (
-                  <>
-                    <Pause className="w-4 h-4" />
-                    <span>Duraklat ve oku</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={handleSkipPrep}
-                className="flex-1 h-12 rounded-2xl bg-[#C85A32] hover:bg-[#B34B26] text-white font-bold text-sm sm:text-base transition-colors cursor-pointer shadow-xs"
-              >
-                Hazırım, Başla
-              </button>
-            </div>
-          </>
-        ) : session.phase === 'side_switch' ? (
-          <>
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#2D1E18] tracking-tight">
-              {currentExercise.name}
-            </h1>
-            <span className="mt-2 px-4 py-1.5 rounded-full bg-[#F9EAE4] text-sm font-bold text-[#2D1E18]">
-              Taraf değiştir
-            </span>
-
-            <div className="my-3">
-              <CharacterPose
-                gender={session.gender}
-                poseId={currentExercise.seated ? 'seated_neutral' : 'neutral'}
-                archColor="petrol"
-                size="hero"
-              />
-            </div>
-
-            <p className="text-sm font-medium text-[#6B574E] mb-1">
-              Nefes al ve sol taraf için hazırlan
-            </p>
-            <div className="text-5xl sm:text-6xl font-extrabold text-[#2D1E18] tabular-nums tracking-tight mb-3">
-              {formatTimerMMSS(session.remainingSec)}
-            </div>
-
-            <p className="text-xs sm:text-sm text-[#6B574E] max-w-md px-3 mb-4 leading-relaxed">
-              {coachingCue}
-            </p>
-
-            <button
-              type="button"
-              onClick={handleSkipSideSwitchOnly}
-              className="w-full max-w-xs h-12 rounded-2xl bg-[#C85A32] hover:bg-[#B34B26] text-white font-bold text-base transition-colors cursor-pointer"
+        {/* Overlapping Character Cross-Fade Stage (zero blank gap between poses, phases & sides) */}
+        <div
+          className={`relative my-2 w-full flex items-center justify-center transition-[height] duration-300 ${
+            session.phase === 'active'
+              ? 'h-[350px] sm:h-[384px]'
+              : session.phase === 'prep'
+              ? 'h-[288px] sm:h-[320px]'
+              : 'h-[244px] sm:h-[276px]'
+          }`}
+        >
+          <AnimatePresence initial={false}>
+            <motion.div
+              key={`char-${session.currentIndex}-${session.phase}-${session.side}-${session.gender}`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: session.phase === 'active' && isPaused ? 0.45 : 1 }}
+              exit={{ opacity: 0 }}
+              transition={
+                prefersReducedMotion ? REDUCED_FADE_TRANSITION : CHARACTER_CROSSFADE_TRANSITION
+              }
+              style={{ willChange: 'opacity' }}
+              className="absolute inset-0 flex items-center justify-center"
             >
-              Sol Tarafa Başla
-            </button>
-          </>
-        ) : (
-          /* Active Exercise Phase */
-          <>
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#2D1E18] tracking-tight">
-              {currentExercise.name}
-            </h1>
-
-            <div className="mt-2 min-h-[28px] flex flex-wrap items-center justify-center gap-2">
-              {currentExercise.bilateral && (
-                <span className="px-4 py-1 rounded-full bg-[#F9EAE4] text-xs font-bold text-[#2D1E18]">
-                  {session.side === 'left' ? 'Sol taraf' : 'Sağ taraf'}
-                </span>
-              )}
-              {currentExercise.mode === 'reps' && session.remainingReps !== undefined ? (
-                <span className="px-4 py-1 rounded-full bg-[#E3EEEC] text-xs font-bold text-[#2D1E18] tabular-nums">
-                  {(() => {
-                    const total = currentItem.reps ?? currentExercise.defaultReps ?? 10;
-                    const remaining =
-                      livePlaybackRep !== null
-                        ? Math.max(1, total - livePlaybackRep + 1)
-                        : session.remainingReps;
-                    return `Kalan tekrar: ${remaining} / ${total}`;
-                  })()}
-                </span>
+              {session.phase === 'prep' ? (
+                <CharacterPose
+                  gender={session.gender}
+                  poseId={currentExercise.poseId}
+                  side={currentExercise.bilateral ? 'right' : 'none'}
+                  archColor="petrol"
+                  size="hero"
+                  showMotionCues
+                  animateMode={isPaused ? 'paused' : 'preview'}
+                />
+              ) : session.phase === 'side_switch' ? (
+                <CharacterPose
+                  gender={session.gender}
+                  poseId={currentExercise.seated ? 'seated_neutral' : 'neutral'}
+                  archColor="petrol"
+                  size="hero"
+                />
               ) : (
-                <span className="px-4 py-1 rounded-full bg-[#E3EEEC] text-xs font-bold text-[#2D1E18] tabular-nums">
-                  Sabit dur · {session.remainingSec} sn
-                </span>
-              )}
-            </div>
-
-            {/* Large Character Stage with Pause Overlay */}
-            <div className="relative my-2 flex items-center justify-center">
-              <div
-                className={`transition-opacity duration-200 ${
-                  isPaused ? 'opacity-45' : 'opacity-100'
-                }`}
-              >
                 <CharacterPose
                   gender={session.gender}
                   poseId={currentExercise.poseId}
@@ -910,116 +853,222 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
                     isPaused ? 'paused' : currentExercise.mode === 'reps' ? 'reps' : 'hold'
                   }
                 />
-              </div>
+              )}
+            </motion.div>
+          </AnimatePresence>
 
-              <AnimatePresence>
-                {isPaused && (
-                  <motion.button
-                    type="button"
-                    onClick={() => setIsPaused(false)}
-                    aria-label="Egzersize devam et"
-                    initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.85 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.88 }}
-                    whileTap={prefersReducedMotion ? undefined : { scale: 0.94 }}
-                    transition={springOrReduced(prefersReducedMotion, SHEET_SPRING)}
-                    className="absolute inset-0 m-auto w-20 h-20 rounded-full bg-[#C85A32]/90 text-white flex items-center justify-center shadow-lg cursor-pointer z-30"
-                  >
-                    <Play className="w-8 h-8 fill-current ml-0.5" />
-                  </motion.button>
-                )}
-              </AnimatePresence>
-            </div>
+          <AnimatePresence>
+            {session.phase === 'active' && isPaused && (
+              <motion.button
+                type="button"
+                onClick={() => setIsPaused(false)}
+                aria-label="Egzersize devam et"
+                initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.88 }}
+                whileTap={prefersReducedMotion ? undefined : { scale: 0.94 }}
+                transition={springOrReduced(prefersReducedMotion, SHEET_SPRING)}
+                className="absolute inset-0 m-auto w-20 h-20 rounded-full bg-[#C85A32]/90 text-white flex items-center justify-center shadow-lg cursor-pointer z-30"
+              >
+                <Play className="w-8 h-8 fill-current ml-0.5" />
+              </motion.button>
+            )}
+          </AnimatePresence>
+        </div>
 
-            {/* Big Timer + Sleek Spring Phase Progress Bar */}
-            <div className="mt-1 w-full max-w-[220px] flex flex-col items-center">
-              <div className="text-5xl sm:text-6xl font-extrabold text-[#2D1E18] tabular-nums tracking-tight">
-                {formatTimerMMSS(session.remainingSec)}
-              </div>
-              <div className="w-full h-1.5 bg-[#F2E5DC] rounded-full overflow-hidden mt-2">
-                <motion.div
-                  className="h-full bg-[#C85A32] rounded-full"
-                  initial={false}
-                  animate={{ width: `${phaseProgressPct}%` }}
-                  transition={springOrReduced(prefersReducedMotion, GENTLE_SPRING)}
-                />
-              </div>
-            </div>
-
-            {/* Live Breathing & Progressive Coach Narration Card */}
-            <div className="w-full max-w-md mt-3 rounded-2xl bg-[#FAF4EE]/95 border border-[#2D1E18]/8 px-4 py-3 text-left">
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <div className="flex items-center gap-2 min-w-0">
-                  <motion.span
-                    aria-hidden="true"
-                    animate={{
-                      scale: prefersReducedMotion
-                        ? 1
-                        : liveBreathPhase === 'inhale'
-                        ? 1.18
-                        : 0.86,
-                      backgroundColor: liveBreathPhase === 'inhale' ? '#C85A32' : '#2E6F68',
-                    }}
-                    transition={springOrReduced(prefersReducedMotion, CHARACTER_SPRING)}
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                  />
-                  <span className="text-[11px] font-bold uppercase tracking-wide text-[#2D1E18]/75 truncate">
-                    {currentExercise.mode === 'hold' && livePlaybackPhase === 'holding'
-                      ? liveBreathPhase === 'inhale'
-                        ? 'Derin nefes al · 4 sn'
-                        : 'Yavaşça nefes ver · 4 sn'
-                      : currentExercise.mode === 'reps'
-                      ? 'Akıcı nefes ritmi'
-                      : 'Pozisyona yerleş'}
-                  </span>
-                  {isCoachSpeaking && (
-                    <span className="inline-flex items-end gap-0.5 h-3 ml-0.5" aria-label="Koç konuşuyor">
-                      <span className="w-0.5 h-2 rounded-full bg-[#C85A32] animate-pulse" />
-                      <span className="w-0.5 h-3 rounded-full bg-[#C85A32] animate-pulse [animation-delay:120ms]" />
-                      <span className="w-0.5 h-1.5 rounded-full bg-[#C85A32] animate-pulse [animation-delay:240ms]" />
-                    </span>
-                  )}
+        {/* Phase-Specific Timer, Briefing & Coaching Panel */}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={`body-${session.currentIndex}-${session.phase}-${session.side}`}
+            initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+            transition={springOrReduced(prefersReducedMotion, GENTLE_SPRING)}
+            className="w-full flex flex-col items-center"
+          >
+            {session.phase === 'prep' ? (
+              <>
+                {/* Structured Pre-Movement Briefing Card */}
+                <div className="w-full max-w-md rounded-2xl bg-[#FAF4EE] border border-[#2D1E18]/8 px-4 py-3.5 text-left mb-3 space-y-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#C85A32]">
+                    Harekete başlamadan önce
+                  </p>
+                  <p className="text-xs sm:text-sm text-[#2D1E18] leading-relaxed">
+                    <span className="font-bold">Duruş: </span>
+                    {currentExercise.setupText}
+                  </p>
+                  <ol className="space-y-1.5 pt-0.5">
+                    {currentExercise.prepSteps.map((step, i) => (
+                      <li
+                        key={i}
+                        className="flex items-start gap-2 text-xs sm:text-sm text-[#6B574E] leading-relaxed"
+                      >
+                        <span className="w-5 h-5 rounded-full bg-white border border-[#2D1E18]/10 text-[#C85A32] font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                          {i + 1}
+                        </span>
+                        <span>{step}</span>
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="pt-2 mt-1 border-t border-[#2D1E18]/8 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] sm:text-xs">
+                    <p className="text-[#2D1E18]/85 leading-snug">
+                      <span className="font-bold text-[#2E6F68]">Hissedeceğin bölge: </span>
+                      {currentExercise.feelZone}
+                    </p>
+                    <p className="text-[#6B574E] leading-snug">
+                      <span className="font-bold text-[#C85A32]">Dikkat: </span>
+                      {currentExercise.avoidTip}
+                    </p>
+                  </div>
                 </div>
+
+                <p className="text-xs font-medium text-[#6B574E] mb-0.5">
+                  {isPaused ? 'Okumak için duraklatıldı' : 'Başlamaya kalan'}
+                </p>
+                <div className="text-4xl sm:text-5xl font-extrabold text-[#2D1E18] tabular-nums tracking-tight mb-3">
+                  {formatTimerMMSS(session.remainingSec)}
+                </div>
+
+                <div className="w-full max-w-md flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsPaused((p) => !p)}
+                    className="flex-1 h-12 rounded-2xl bg-[#FAF4EE] hover:bg-[#F2E5DC] text-[#2D1E18] font-semibold text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    {isPaused ? (
+                      <>
+                        <Play className="w-4 h-4 fill-current" />
+                        <span>Devam et</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-4 h-4" />
+                        <span>Duraklat ve oku</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSkipPrep}
+                    className="flex-1 h-12 rounded-2xl bg-[#C85A32] hover:bg-[#B34B26] text-white font-bold text-sm sm:text-base transition-colors cursor-pointer shadow-xs"
+                  >
+                    Hazırım, Başla
+                  </button>
+                </div>
+              </>
+            ) : session.phase === 'side_switch' ? (
+              <>
+                <p className="text-sm font-medium text-[#6B574E] mb-1">
+                  Nefes al ve sol taraf için hazırlan
+                </p>
+                <div className="text-5xl sm:text-6xl font-extrabold text-[#2D1E18] tabular-nums tracking-tight mb-3">
+                  {formatTimerMMSS(session.remainingSec)}
+                </div>
+
+                <p className="text-xs sm:text-sm text-[#6B574E] max-w-md px-3 mb-4 leading-relaxed">
+                  {coachingCue}
+                </p>
+
                 <button
                   type="button"
-                  onClick={() =>
-                    speakCoaching(activeNarrationText, true, {
-                      gender: session.gender,
-                      voiceTone,
-                      voiceSpeed,
-                      interrupt: true,
-                    })
-                  }
-                  aria-label="Yönlendirmeyi tekrar dinle"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-[#C85A32] hover:bg-[#F9EAE4] transition-colors shrink-0 cursor-pointer"
+                  onClick={handleSkipSideSwitchOnly}
+                  className="w-full max-w-xs h-12 rounded-2xl bg-[#C85A32] hover:bg-[#B34B26] text-white font-bold text-base transition-colors cursor-pointer"
                 >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  <span>Dinle</span>
+                  Sol Tarafa Başla
                 </button>
-              </div>
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.p
-                  key={activeNarrationText}
-                  initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -3 }}
-                  transition={springOrReduced(prefersReducedMotion, CUE_SPRING)}
-                  className="text-sm text-[#2D1E18] leading-relaxed font-medium"
-                >
-                  {activeNarrationText}
-                </motion.p>
-              </AnimatePresence>
-              <div className="flex items-center justify-between gap-2 mt-1.5 pt-1.5 border-t border-[#2D1E18]/6 text-[11px]">
-                <span className="text-[#6B574E] truncate">{currentExercise.breathCue}</span>
-                <span className="font-semibold text-[#2E6F68] shrink-0">
-                  {currentExercise.feelZone.split(' ve ')[0]}
-                </span>
-              </div>
-            </div>
-          </>
-        )}
-        </motion.main>
-      </AnimatePresence>
+              </>
+            ) : (
+              <>
+                {/* Big Timer + Sleek Spring Phase Progress Bar */}
+                <div className="mt-1 w-full max-w-[220px] flex flex-col items-center">
+                  <div className="text-5xl sm:text-6xl font-extrabold text-[#2D1E18] tabular-nums tracking-tight">
+                    {formatTimerMMSS(session.remainingSec)}
+                  </div>
+                  <div className="w-full h-1.5 bg-[#F2E5DC] rounded-full overflow-hidden mt-2">
+                    <motion.div
+                      className="h-full bg-[#C85A32] rounded-full"
+                      initial={false}
+                      animate={{ width: `${phaseProgressPct}%` }}
+                      transition={springOrReduced(prefersReducedMotion, GENTLE_SPRING)}
+                    />
+                  </div>
+                </div>
+
+                {/* Live Breathing & Progressive Coach Narration Card */}
+                <div className="w-full max-w-md mt-3 rounded-2xl bg-[#FAF4EE]/95 border border-[#2D1E18]/8 px-4 py-3 text-left">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <motion.span
+                        aria-hidden="true"
+                        animate={{
+                          scale: prefersReducedMotion
+                            ? 1
+                            : liveBreathPhase === 'inhale'
+                            ? 1.18
+                            : 0.86,
+                          backgroundColor: liveBreathPhase === 'inhale' ? '#C85A32' : '#2E6F68',
+                        }}
+                        transition={springOrReduced(prefersReducedMotion, CHARACTER_SPRING)}
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                      />
+                      <span className="text-[11px] font-bold uppercase tracking-wide text-[#2D1E18]/75 truncate">
+                        {currentExercise.mode === 'hold' && livePlaybackPhase === 'holding'
+                          ? liveBreathPhase === 'inhale'
+                            ? 'Derin nefes al · 4 sn'
+                            : 'Yavaşça nefes ver · 4 sn'
+                          : currentExercise.mode === 'reps'
+                          ? 'Akıcı nefes ritmi'
+                          : 'Pozisyona yerleş'}
+                      </span>
+                      {isCoachSpeaking && (
+                        <span className="inline-flex items-end gap-0.5 h-3 ml-0.5" aria-label="Koç konuşuyor">
+                          <span className="w-0.5 h-2 rounded-full bg-[#C85A32] animate-pulse" />
+                          <span className="w-0.5 h-3 rounded-full bg-[#C85A32] animate-pulse [animation-delay:120ms]" />
+                          <span className="w-0.5 h-1.5 rounded-full bg-[#C85A32] animate-pulse [animation-delay:240ms]" />
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        speakCoaching(activeNarrationText, true, {
+                          gender: session.gender,
+                          voiceTone,
+                          voiceSpeed,
+                          interrupt: true,
+                        })
+                      }
+                      aria-label="Yönlendirmeyi tekrar dinle"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-[#C85A32] hover:bg-[#F9EAE4] transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Dinle</span>
+                    </button>
+                  </div>
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.p
+                      key={activeNarrationText}
+                      initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -3 }}
+                      transition={springOrReduced(prefersReducedMotion, CUE_SPRING)}
+                      className="text-sm text-[#2D1E18] leading-relaxed font-medium"
+                    >
+                      {activeNarrationText}
+                    </motion.p>
+                  </AnimatePresence>
+                  <div className="flex items-center justify-between gap-2 mt-1.5 pt-1.5 border-t border-[#2D1E18]/6 text-[11px]">
+                    <span className="text-[#6B574E] truncate">{currentExercise.breathCue}</span>
+                    <span className="font-semibold text-[#2E6F68] shrink-0">
+                      {currentExercise.feelZone.split(' ve ')[0]}
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
+          </motion.div>
+        </AnimatePresence>
+      </main>
 
       {/* Bottom Controls */}
       {session.phase === 'active' && (
@@ -1072,14 +1121,29 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
               className="w-full flex items-center justify-between gap-3 p-2.5 pr-4 rounded-2xl bg-[#FAF4EE] hover:bg-[#F9EAE4] transition-colors text-left cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-white flex items-center justify-center shrink-0 overflow-hidden">
-                  <CharacterPose
-                    gender={session.gender}
-                    poseId={nextExercise.poseId}
-                    archColor="none"
-                    size="thumb"
-                    className="w-10 h-10"
-                  />
+                <div className="relative w-11 h-11 rounded-xl bg-white flex items-center justify-center shrink-0 overflow-hidden">
+                  <AnimatePresence initial={false}>
+                    <motion.div
+                      key={`next-${session.gender}-${nextExercise.poseId}`}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={
+                        prefersReducedMotion
+                          ? REDUCED_FADE_TRANSITION
+                          : CHARACTER_CROSSFADE_TRANSITION
+                      }
+                      className="absolute inset-0 flex items-center justify-center"
+                    >
+                      <CharacterPose
+                        gender={session.gender}
+                        poseId={nextExercise.poseId}
+                        archColor="none"
+                        size="thumb"
+                        className="w-10 h-10"
+                      />
+                    </motion.div>
+                  </AnimatePresence>
                 </div>
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold text-[#C85A32]">Sıradaki</p>
@@ -1110,11 +1174,22 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
               className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl"
             >
               <div className="w-10 h-1.5 bg-[#2D1E18]/15 rounded-full mx-auto mb-4 sm:hidden" />
-              <h2 className="text-xl font-bold text-[#2D1E18] text-center mb-5 text-balance">
+              <h2 className="text-xl font-bold text-[#2D1E18] text-center text-balance">
                 Seanstan çıkmak istiyor musun?
               </h2>
+              <p className="text-xs font-medium text-[#6B574E] text-center mt-1.5 tabular-nums">
+                {session.completedMovements}/{session.movements.length} hareket tamamlandı ·{' '}
+                {formatDurationShort(session.activeElapsedSec)} aktif süre
+              </p>
+              {isLowProgressExit && (
+                <p className="text-xs text-[#6B574E] bg-[#FAF4EE] rounded-2xl px-3.5 py-2.5 mt-3 text-center leading-relaxed">
+                  {session.completedMovements === 0
+                    ? 'Henüz hareket tamamlanmadığı için bu seans varsayılan olarak geçmişe kaydedilmez.'
+                    : 'Seans süresi çok kısa olduğu için varsayılan olarak geçmişe kaydedilmez.'}
+                </p>
+              )}
 
-              <div className="space-y-2.5">
+              <div className="space-y-2.5 mt-5">
                 <button
                   type="button"
                   onClick={() => {
@@ -1136,14 +1211,61 @@ export const WorkoutScreen: React.FC<WorkoutScreenProps> = ({
                   <span>Sonra devam et</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleEndSessionEarly}
-                  className="w-full h-12 rounded-2xl bg-[#FAF4EE] hover:bg-[#F9EAE4] text-[#2D1E18] font-semibold text-base flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Seansı bitir</span>
-                </button>
+                {isLowProgressExit ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDiscardWithoutSaving}
+                      className="w-full h-12 rounded-2xl bg-[#2D1E18] hover:bg-[#1F1410] text-white font-semibold text-base flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Kaydetmeden çık</span>
+                    </button>
+
+                    <div className="pt-1 border-t border-[#2D1E18]/8">
+                      <button
+                        type="button"
+                        onClick={handleSavePartialSession}
+                        className="w-full min-h-11 py-2 px-3 rounded-2xl bg-white border border-[#2D1E18]/12 hover:bg-[#FAF4EE] text-[#6B574E] hover:text-[#2D1E18] font-semibold text-sm flex flex-col items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Kısmi seansı kaydet</span>
+                        </span>
+                        <span className="text-[11px] font-normal text-[#6B574E] mt-0.5 tabular-nums">
+                          {session.completedMovements}/{session.movements.length} hareket ve{' '}
+                          {formatDurationShort(session.activeElapsedSec)} geçmişe eklenir
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleSavePartialSession}
+                      className="w-full min-h-12 py-2 px-3 rounded-2xl bg-[#FAF4EE] hover:bg-[#F9EAE4] text-[#2D1E18] font-semibold text-base flex flex-col items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <LogOut className="w-4 h-4" />
+                        <span>Kısmi seansı kaydet</span>
+                      </span>
+                      <span className="text-[11px] font-normal text-[#6B574E] tabular-nums">
+                        {session.completedMovements}/{session.movements.length} hareket ve{' '}
+                        {formatDurationShort(session.activeElapsedSec)} geçmişe eklenir
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDiscardWithoutSaving}
+                      className="w-full h-11 rounded-2xl bg-white border border-[#2D1E18]/12 hover:bg-[#FAF4EE] text-[#6B574E] hover:text-[#2D1E18] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Kaydetmeden çık</span>
+                    </button>
+                  </>
+                )}
               </div>
             </motion.div>
           </motion.div>

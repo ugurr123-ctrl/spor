@@ -1,14 +1,21 @@
 /**
- * Global decoded image cache backed by `new Image()` + `img.decode()`.
+ * Global decoded image cache backed by `new Image()` + `img.decode()` plus
+ * an LRU-capped GPU `ImageBitmap` tier for zero-stall 60/120Hz canvas blitting.
  * Retains strong references to preloaded HTMLImageElement instances so the
  * browser keeps decoded bitmaps warm in memory throughout stretching sessions,
  * preventing mid-movement flicker, pop-in, or layout shifts.
  */
 
 const retainedImages = new Map<string, HTMLImageElement>();
+const retainedBitmaps = new Map<string, ImageBitmap>();
+const inflightBitmaps = new Map<string, Promise<void>>();
 const settledUrls = new Set<string>();
 const inflightPromises = new Map<string, Promise<void>>();
 const listeners = new Set<() => void>();
+
+const MAX_BITMAP_CACHE = 200;
+const SUPPORTS_IMAGE_BITMAP =
+  typeof window !== 'undefined' && typeof window.createImageBitmap === 'function';
 
 let notifyScheduled = false;
 
@@ -26,12 +33,89 @@ function scheduleNotify(): void {
   }
 }
 
+function touchBitmapLru(url: string, bitmap: ImageBitmap): void {
+  retainedBitmaps.delete(url);
+  retainedBitmaps.set(url, bitmap);
+}
+
+function evictExcessBitmaps(): void {
+  while (retainedBitmaps.size > MAX_BITMAP_CACHE) {
+    const oldestKey = retainedBitmaps.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = retainedBitmaps.get(oldestKey);
+    retainedBitmaps.delete(oldestKey);
+    if (evicted && typeof evicted.close === 'function') {
+      // Defer close slightly so any in-flight GPU command buffer finishes safely
+      window.setTimeout(() => {
+        try {
+          evicted.close();
+        } catch {
+          // Ignore already-closed bitmaps
+        }
+      }, 250);
+    }
+  }
+}
+
+function promoteImageToBitmap(url: string): Promise<void> {
+  if (!SUPPORTS_IMAGE_BITMAP) return Promise.resolve();
+  const existingBitmap = retainedBitmaps.get(url);
+  if (existingBitmap) {
+    touchBitmapLru(url, existingBitmap);
+    return Promise.resolve();
+  }
+  const inflight = inflightBitmaps.get(url);
+  if (inflight) return inflight;
+
+  const img = retainedImages.get(url);
+  if (!img || !img.complete || img.naturalWidth <= 0) {
+    return Promise.resolve();
+  }
+
+  const p = window
+    .createImageBitmap(img)
+    .then((bitmap) => {
+      touchBitmapLru(url, bitmap);
+      evictExcessBitmaps();
+    })
+    .catch(() => {
+      // Fall back transparently to HTMLImageElement if bitmap creation fails
+    })
+    .finally(() => {
+      inflightBitmaps.delete(url);
+    });
+
+  inflightBitmaps.set(url, p);
+  return p;
+}
+
 export function isImageUrlReady(url: string): boolean {
   return settledUrls.has(url);
 }
 
 export function getCachedImage(url: string): HTMLImageElement | undefined {
   return retainedImages.get(url);
+}
+
+/**
+ * Returns a GPU-ready `ImageBitmap` when promoted, or the decoded
+ * `HTMLImageElement` immediately while asynchronously promoting it to a bitmap
+ * for subsequent animation frames.
+ */
+export function getCachedDrawable(
+  url: string
+): ImageBitmap | HTMLImageElement | undefined {
+  const bitmap = retainedBitmaps.get(url);
+  if (bitmap) {
+    touchBitmapLru(url, bitmap);
+    return bitmap;
+  }
+  const img = retainedImages.get(url);
+  if (img && img.complete && img.naturalWidth > 0) {
+    void promoteImageToBitmap(url);
+    return img;
+  }
+  return undefined;
 }
 
 export function areImageUrlsReady(urls: string[]): boolean {
@@ -122,6 +206,37 @@ export function preloadImageUrls(
       if (isCancelled?.()) return;
       const url = pending[cursor++];
       await preloadImageUrl(url);
+    }
+  };
+
+  return Promise.all(Array.from({ length: workerCount }, () => runWorker())).then(
+    () => undefined
+  );
+}
+
+/**
+ * Ensures all active-sequence frames are preloaded AND promoted to GPU-resident
+ * `ImageBitmap` instances for zero-stall 60/120Hz canvas compositing.
+ */
+export function warmImageBitmaps(
+  urls: string[],
+  concurrency = 8,
+  isCancelled?: () => boolean
+): Promise<void> {
+  if (typeof window === 'undefined' || urls.length === 0) {
+    return Promise.resolve();
+  }
+
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, urls.length));
+
+  const runWorker = async () => {
+    while (cursor < urls.length) {
+      if (isCancelled?.()) return;
+      const url = urls[cursor++];
+      await preloadImageUrl(url);
+      if (isCancelled?.()) return;
+      await promoteImageToBitmap(url);
     }
   };
 

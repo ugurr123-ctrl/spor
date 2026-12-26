@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
@@ -94,6 +95,88 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, ttsReady: Boolean(getGeminiClient()) });
+  });
+
+  // Zero-404 auto-discovery for drop-in 3D GLB rigs (public/assets/models) and 60fps videos (public/assets/videos)
+  app.get('/api/character-media', (_req, res) => {
+    const assetsRoot = isProduction
+      ? path.resolve(__dirname, 'dist/assets')
+      : path.resolve(__dirname, 'public/assets');
+    const modelsDir = path.join(assetsRoot, 'models');
+    const videosDir = path.join(assetsRoot, 'videos');
+
+    const models: Record<string, { kind: 'model3d'; url: string }> = {};
+    const sharedModels: Record<string, { kind: 'model3d'; url: string; isSharedRig: boolean }> = {};
+    const videos: Record<
+      string,
+      {
+        kind: 'video';
+        webmUrl?: string;
+        movUrl?: string;
+        mp4Url?: string;
+        chromaKey?: 'none' | 'white' | 'green';
+      }
+    > = {};
+
+    try {
+      if (fs.existsSync(modelsDir)) {
+        for (const file of fs.readdirSync(modelsDir)) {
+          const sharedMatch = /^(female|male)\.(glb|gltf)$/i.exec(file);
+          if (sharedMatch) {
+            const gender = sharedMatch[1].toLowerCase();
+            if (!sharedModels[gender] || sharedMatch[2].toLowerCase() === 'glb') {
+              sharedModels[gender] = {
+                kind: 'model3d',
+                url: `/assets/models/${file}`,
+                isSharedRig: true,
+              };
+            }
+            continue;
+          }
+          const poseMatch = /^(female|male)-([a-z0-9_]+)\.(glb|gltf)$/i.exec(file);
+          if (poseMatch) {
+            const key = `${poseMatch[1].toLowerCase()}:${poseMatch[2].toLowerCase()}`;
+            if (!models[key] || poseMatch[3].toLowerCase() === 'glb') {
+              models[key] = {
+                kind: 'model3d',
+                url: `/assets/models/${file}`,
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore missing or unreadable models directory
+    }
+
+    try {
+      if (fs.existsSync(videosDir)) {
+        for (const file of fs.readdirSync(videosDir)) {
+          const vidMatch =
+            /^(female|male)-([a-z0-9_]+?)(?:__(white|green|none))?\.(webm|mov|mp4)$/i.exec(file);
+          if (!vidMatch) continue;
+          const key = `${vidMatch[1].toLowerCase()}:${vidMatch[2].toLowerCase()}`;
+          const chromaHint = vidMatch[3]?.toLowerCase() as 'white' | 'green' | 'none' | undefined;
+          const ext = vidMatch[4].toLowerCase();
+          const url = `/assets/videos/${file}`;
+
+          const entry = videos[key] ?? { kind: 'video' as const };
+          if (ext === 'webm') entry.webmUrl = url;
+          else if (ext === 'mov') entry.movUrl = url;
+          else if (ext === 'mp4') entry.mp4Url = url;
+
+          if (chromaHint) {
+            entry.chromaKey = chromaHint;
+          }
+          videos[key] = entry;
+        }
+      }
+    } catch {
+      // Ignore missing or unreadable videos directory
+    }
+
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({ models, sharedModels, videos });
   });
 
   app.post('/api/tts', async (req, res) => {

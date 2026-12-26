@@ -1,5 +1,7 @@
 import { EXERCISE_MAP } from '../data/exercises';
-import { AppState, CustomProgram, IncompleteSession, WeekdayKey } from '../types';
+import { AppState, CustomProgram, IncompleteSession, SessionRecord, WeekdayKey } from '../types';
+
+export const SHORT_SESSION_THRESHOLD_SEC = 30;
 
 const STORAGE_KEY = 'esne_mobility_app_v1';
 
@@ -186,4 +188,19 @@ export function formatTimerMMSS(seconds: number): string {
   const mins = Math.floor(s / 60);
   const rem = s % 60;
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+export function isShortOrEmptySession(
+  completedMovements: number,
+  activeSeconds: number
+): boolean {
+  return completedMovements <= 0 || activeSeconds < SHORT_SESSION_THRESHOLD_SEC;
+}
+
+export function deleteSessionRecordById(
+  history: SessionRecord[],
+  recordId: string
+): SessionRecord[] {
+  if (!recordId) return history;
+  return history.filter((record) => record.id !== recordId);
 }
