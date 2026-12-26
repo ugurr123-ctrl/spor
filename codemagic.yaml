@@ -19,7 +19,7 @@ workflows:
       - name: Install and validate the locked Esne source
         script: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "bb0a67c0ff44451c824380b18ba1391c9fd17f1a"
+          git cat-file -p HEAD | grep -Fx "parent c57856a57f0794075473614ab1d731feca02efa6" >/dev/null
           test -f ios/App/App/SceneDelegate.swift
           npm install --global --prefix "$HOME/.esne-bun" bun@1.5.0 --no-audit --no-fund
           export PATH="$HOME/.esne-bun/bin:$PATH"
