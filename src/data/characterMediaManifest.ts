@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { Gender } from '../types';
 
 export type ChromaKeyMode = 'none' | 'white' | 'green';
@@ -98,7 +99,7 @@ export function getCharacterMediaSnapshot(): CharacterMediaManifestData {
  * Never throws or spams 404s in static-only deployments.
  */
 export function loadCharacterMediaManifest(force = false): Promise<CharacterMediaManifestData> {
-  if (typeof window === 'undefined') {
+  if (Capacitor.isNativePlatform() || typeof window === 'undefined') {
     return Promise.resolve(runtimeManifest);
   }
   if (loadedOnce && !force) {

@@ -559,7 +559,7 @@ export const RoutineDetailScreen: React.FC<RoutineDetailScreenProps> = ({
       </div>
 
       {/* Sticky Action Bar */}
-      <div className="fixed bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-[#FCFBF9] via-[#FCFBF9] to-transparent pt-5 pb-5 px-4">
+      <div className="esne-bottom-actions fixed bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-[#FCFBF9] via-[#FCFBF9] to-transparent pt-5 pb-5 px-4">
         <div className="max-w-3xl mx-auto space-y-2.5">
           <button
             type="button"

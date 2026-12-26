@@ -1,3 +1,4 @@
+import { saveNativeReminders } from './utils/reminders';
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'framer-motion';
 import { BottomNav } from './components/BottomNav';
@@ -62,28 +63,13 @@ export default function App() {
     saveAppState(state);
   }, [state]);
 
-  // Background preload all movement & intermediate pose images via `new Image()`
-  // so characters never flicker, pop in, or shift dimensions during workouts.
+  // Warm only visible/static artwork. Dense fallback sequences load on demand;
+  // retaining every decoded image was especially costly in iPhone WebKit.
   useEffect(() => {
     let cancelled = false;
-    const isCancelled = () => cancelled;
-    const activeGender = state.gender;
-    const secondaryGender: Gender = activeGender === 'female' ? 'male' : 'female';
-
-    const activeAssets = getAllPoseAssetUrls(activeGender);
-    const secondaryAssets = getAllPoseAssetUrls(secondaryGender);
-
-    void (async () => {
-      await preloadImageUrls(activeAssets.priorityUrls, 10, isCancelled);
-      if (cancelled) return;
-      await preloadImageUrls(activeAssets.remainingUrls, 6, isCancelled);
-      if (cancelled) return;
-      await preloadImageUrls(secondaryAssets.priorityUrls, 4, isCancelled);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
+    const active = getAllPoseAssetUrls(state.gender);
+    void preloadImageUrls([...active.priorityUrls.slice(0, 4), ...active.remainingUrls.slice(0, 24)], 3, () => cancelled);
+    return () => { cancelled = true; };
   }, [state.gender]);
 
   useEffect(() => {
@@ -569,10 +555,11 @@ export default function App() {
           <ReminderSettingsScreen
             reminder={state.reminder}
             onBack={popRoute}
-            onSave={(reminder) => {
+            onSave={async (reminder) => {
+              const mode = await saveNativeReminders(reminder);
               setState((prev) => ({ ...prev, reminder }));
               popRoute();
-              showToast(reminder.enabled ? 'Hatırlatıcı kaydedildi.' : 'Hatırlatıcı kapatıldı.');
+              showToast(!reminder.enabled ? 'Hatırlatıcı kapatıldı.' : mode === 'native' ? 'Hatırlatıcı kuruldu.' : 'Ayar kaydedildi. Bildirimler iPhone uygulamasında çalışır.');
             }}
           />
         );
@@ -602,7 +589,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-dvh bg-[#FCFBF9] text-[#2D1E18] flex flex-col md:flex-row">
+      <div className="esne-shell min-h-dvh bg-[#FCFBF9] text-[#2D1E18] flex flex-col md:flex-row">
         {isMainTabRoute && (
           <DesktopSidebar
             activeTab={activeTab}
@@ -647,7 +634,7 @@ export default function App() {
                   : { opacity: 0, y: -8, scale: 0.97, x: '-50%' }
               }
               transition={springOrReduced(prefersReducedMotion, SHEET_SPRING)}
-              className="fixed top-4 left-1/2 z-50 max-w-[90vw] px-4 py-2.5 rounded-2xl bg-[#2D1E18] text-white text-xs sm:text-sm font-semibold text-center shadow-lg pointer-events-none"
+              className="fixed esne-toast-top left-1/2 z-50 max-w-[90vw] px-4 py-2.5 rounded-2xl bg-[#2D1E18] text-white text-xs sm:text-sm font-semibold text-center shadow-lg pointer-events-none"
             >
               {toast}
             </motion.div>

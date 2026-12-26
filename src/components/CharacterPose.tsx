@@ -27,6 +27,7 @@ import {
   areImageUrlsReady,
   getCachedDrawable,
   preloadImageUrls,
+  pinImageUrls,
   subscribeImageCache,
   warmImageBitmaps,
 } from '../utils/imageCache';
@@ -971,7 +972,8 @@ export function getAllPoseAssetUrls(gender: Gender): {
 
 export function preloadPoseSequence(gender: Gender, poseId: ExercisePoseId): void {
   if (typeof window === 'undefined') return;
-  void preloadImageUrls(getPoseSequenceUrls(gender, poseId), 8);
+  if (currentRenderMode === '3d' && probeWebGLSupport().supported && isPoseVerifiedFor3D(poseId)) return;
+  void preloadImageUrls(getPoseSequenceUrls(gender, poseId), 3);
 }
 
 function cosineEase(t: number): number {
@@ -1433,6 +1435,9 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
 
   // Immediately prioritize, decode, and promote every frame of this pose to GPU ImageBitmaps
   useEffect(() => {
+    // The live 3D renderer does not require dense fallback sprites.
+    if (useProcedural3D || activeMedia) return;
+    const releasePins = pinImageUrls(requiredUrls);
     const readyNow = areImageUrlsReady(requiredUrls);
     setIsImagesReady(readyNow);
 
@@ -1446,13 +1451,13 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
         });
 
     if (isFramerSequenceMode) {
-      void warmImageBitmaps(requiredUrls, 8, () => cancelled).then(() => {
+      void warmImageBitmaps(requiredUrls, 4, () => cancelled).then(() => {
         if (!cancelled) {
           setIsImagesReady(true);
         }
       });
     } else if (!readyNow) {
-      void preloadImageUrls(requiredUrls, 8, () => cancelled).then(() => {
+      void preloadImageUrls(requiredUrls, 4, () => cancelled).then(() => {
         if (!cancelled) {
           setIsImagesReady(true);
         }
@@ -1462,8 +1467,9 @@ export const CharacterPose: React.FC<CharacterPoseProps> = ({
     return () => {
       cancelled = true;
       unsubscribe();
+      releasePins();
     };
-  }, [requiredUrls, isFramerSequenceMode]);
+  }, [requiredUrls, isFramerSequenceMode, useProcedural3D, activeMedia]);
 
   // Precomputed frame geometry table (zero per-frame allocations during native-VSync playback)
   const frameMetaMap = React.useMemo(() => {

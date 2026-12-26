@@ -13,7 +13,46 @@ const settledUrls = new Set<string>();
 const inflightPromises = new Map<string, Promise<void>>();
 const listeners = new Set<() => void>();
 
-const MAX_BITMAP_CACHE = 200;
+const MAX_BITMAP_CACHE = 128;
+const MAX_UNPINNED_IMAGES = 96;
+const pinnedUrls = new Map<string, number>();
+
+function touchImage(url: string, img: HTMLImageElement): void {
+  retainedImages.delete(url);
+  retainedImages.set(url, img);
+}
+
+function evictDecodes(): void {
+  let count = [...retainedImages.keys()].filter((url) => !pinnedUrls.has(url) && !inflightPromises.has(url)).length;
+  for (const [url] of retainedImages) {
+    if (count <= MAX_UNPINNED_IMAGES) break;
+    if (pinnedUrls.has(url) || inflightPromises.has(url)) continue;
+    retainedImages.delete(url);
+    settledUrls.delete(url);
+    count--;
+    const bitmap = retainedBitmaps.get(url);
+    if (bitmap) {
+      retainedBitmaps.delete(url);
+      window.setTimeout(() => { try { bitmap.close(); } catch {} }, 250);
+    }
+  }
+}
+
+export function pinImageUrls(urls: string[]): () => void {
+  const unique = [...new Set(urls)];
+  for (const url of unique) pinnedUrls.set(url, (pinnedUrls.get(url) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const url of unique) {
+      const n = (pinnedUrls.get(url) ?? 1) - 1;
+      if (n <= 0) pinnedUrls.delete(url); else pinnedUrls.set(url, n);
+    }
+    evictDecodes();
+    evictExcessBitmaps();
+  };
+}
 const SUPPORTS_IMAGE_BITMAP =
   typeof window !== 'undefined' && typeof window.createImageBitmap === 'function';
 
@@ -40,7 +79,7 @@ function touchBitmapLru(url: string, bitmap: ImageBitmap): void {
 
 function evictExcessBitmaps(): void {
   while (retainedBitmaps.size > MAX_BITMAP_CACHE) {
-    const oldestKey = retainedBitmaps.keys().next().value;
+    const oldestKey = [...retainedBitmaps.keys()].find((url) => !pinnedUrls.has(url));
     if (!oldestKey) break;
     const evicted = retainedBitmaps.get(oldestKey);
     retainedBitmaps.delete(oldestKey);
@@ -75,6 +114,7 @@ function promoteImageToBitmap(url: string): Promise<void> {
   const p = window
     .createImageBitmap(img)
     .then((bitmap) => {
+      if (!retainedImages.has(url)) { bitmap.close(); return; }
       touchBitmapLru(url, bitmap);
       evictExcessBitmaps();
     })
@@ -94,7 +134,9 @@ export function isImageUrlReady(url: string): boolean {
 }
 
 export function getCachedImage(url: string): HTMLImageElement | undefined {
-  return retainedImages.get(url);
+  const img = retainedImages.get(url);
+  if (img) touchImage(url, img);
+  return img;
 }
 
 /**
@@ -108,10 +150,13 @@ export function getCachedDrawable(
   const bitmap = retainedBitmaps.get(url);
   if (bitmap) {
     touchBitmapLru(url, bitmap);
+    const img = retainedImages.get(url);
+    if (img) touchImage(url, img);
     return bitmap;
   }
   const img = retainedImages.get(url);
   if (img && img.complete && img.naturalWidth > 0) {
+    touchImage(url, img);
     void promoteImageToBitmap(url);
     return img;
   }
@@ -155,6 +200,7 @@ export function preloadImageUrl(url: string): Promise<void> {
       finished = true;
       settledUrls.add(url);
       inflightPromises.delete(url);
+      evictDecodes();
       scheduleNotify();
       resolve();
     };

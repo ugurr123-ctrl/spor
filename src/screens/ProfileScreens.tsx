@@ -296,7 +296,7 @@ export const SelectCharacterScreen: React.FC<SelectCharacterScreenProps> = ({
 interface ReminderSettingsScreenProps {
   reminder: ReminderSettings;
   onBack: () => void;
-  onSave: (settings: ReminderSettings) => void;
+  onSave: (settings: ReminderSettings) => Promise<void>;
 }
 
 export const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
@@ -314,13 +314,18 @@ export const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
     setDays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]));
   };
 
-  const handleSaveReminder = () => {
+  const [saving, setSaving] = useState(false);
+  const handleSaveReminder = async () => {
+    if (saving) return;
     if (enabled && days.length === 0) {
       setErrorMsg('Hatırlatıcı açıkken en az bir gün seçmelisin.');
       return;
     }
     setErrorMsg(null);
-    onSave({ enabled, days, time });
+    setSaving(true);
+    try { await onSave({ enabled, days, time }); }
+    catch (e) { setErrorMsg(e instanceof Error ? e.message : 'Hatırlatıcı kurulamadı. Tekrar dene.'); }
+    finally { setSaving(false); }
   };
 
   return (
@@ -407,6 +412,7 @@ export const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
       <button
         type="button"
         onClick={handleSaveReminder}
+        disabled={saving}
         className="w-full h-12 rounded-2xl bg-[#C85A32] hover:bg-[#B34B26] text-white font-semibold text-base transition-colors cursor-pointer shadow-sm"
       >
         Kaydet

@@ -1,6 +1,7 @@
 // Studio Turkish Voice Coach (/api/tts -> Gemini 3.8 Flash Lite TTS with seamless local fallback),
 // Spa-like Harmonic Breath Soundscape, Tone Cues, and Haptics
 
+import { Capacitor } from '@capacitor/core';
 import { Gender, VoiceSpeed, VoiceTone } from '../types';
 
 export interface SpeakOptions {
@@ -198,7 +199,7 @@ async function fetchStudioAudioUrl(
   gender: Gender,
   voiceTone: VoiceTone
 ): Promise<string | null> {
-  if (typeof window === 'undefined' || !cleanText) return null;
+  if (Capacitor.isNativePlatform() || typeof window === 'undefined' || !cleanText) return null;
   if (Date.now() < studioTtsTemporarilyUnavailableUntil) return null;
 
   const key = `${gender}|${voiceTone}|${cleanText}`;

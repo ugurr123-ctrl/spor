@@ -181,6 +181,7 @@ export const ProceduralCharacter3D: React.FC<ProceduralCharacter3DProps> = ({
       renderer = new THREE.WebGLRenderer({
         antialias: !isSoftwareGl,
         alpha: true,
+        preserveDrawingBuffer: isSoftwareGl,
         powerPreference: 'high-performance',
       });
     } catch {
@@ -258,6 +259,7 @@ export const ProceduralCharacter3D: React.FC<ProceduralCharacter3DProps> = ({
     let contextLost = false;
     let activeRig: EsneLoadedRig | null = null;
     let loadingGender: Gender | null = null;
+    let hasRenderedModel = false;
     let loadAbort: AbortController | null = null;
 
     const handleContextLost = (e: Event) => {
@@ -281,6 +283,7 @@ export const ProceduralCharacter3D: React.FC<ProceduralCharacter3DProps> = ({
       loadAbort = abort;
       loadingGender = targetGender;
       setIsModelLoading(true);
+      hasRenderedModel = false;
 
       // Immediately detach & dispose previous gender GLB so only selected gender resides on GPU
       if (activeRig) {
@@ -301,7 +304,6 @@ export const ProceduralCharacter3D: React.FC<ProceduralCharacter3DProps> = ({
           if (!isSoftwareGl && !contextLost) {
             renderer.compile(scene, camera);
           }
-          setIsModelLoading(false);
         })
         .catch((err) => {
           if (disposed || abort.signal.aborted) return;
@@ -428,32 +430,11 @@ export const ProceduralCharacter3D: React.FC<ProceduralCharacter3DProps> = ({
     let isTimeoutHandle = false;
     let lastTickNow: number | null = null;
 
+    // On a software renderer, fence polling can stall in headless WebGL.
+    // Use a bounded low-frequency draw loop; hardware iPhones retain rAF.
     const afterDraw = (cb: () => void) => {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      if (typeof gl.fenceSync === 'function') {
-        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-        gl.flush();
-        const poll = () => {
-          if (disposed) {
-            if (sync) gl.deleteSync(sync);
-            return;
-          }
-          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-          if (state === gl.UNSIGNALED) {
-            isTimeoutHandle = true;
-            frameHandle = window.setTimeout(poll, 5);
-          } else {
-            if (sync) gl.deleteSync(sync);
-            isTimeoutHandle = true;
-            frameHandle = window.setTimeout(cb, 80);
-          }
-        };
-        isTimeoutHandle = true;
-        frameHandle = window.setTimeout(poll, 5);
-      } else {
-        isTimeoutHandle = true;
-        frameHandle = window.setTimeout(cb, 80);
-      }
+      isTimeoutHandle = true;
+      frameHandle = window.setTimeout(cb, 83);
     };
 
     const tick = (now: number) => {
@@ -768,6 +749,11 @@ export const ProceduralCharacter3D: React.FC<ProceduralCharacter3DProps> = ({
 
       if (!contextLost) {
         renderer.render(scene, camera);
+        if (activeRig && !hasRenderedModel) {
+          renderer.getContext().flush();
+          hasRenderedModel = true;
+          setIsModelLoading(false);
+        }
       }
 
       if (isSoftwareGl) {
@@ -818,6 +804,7 @@ export const ProceduralCharacter3D: React.FC<ProceduralCharacter3DProps> = ({
     <div
       ref={mountRef}
       className="relative w-full h-full cursor-grab active:cursor-grabbing"
+      data-model-ready={!isModelLoading ? "true" : "false"}
       title="3B karakteri yatay sürükleyerek çevirebilir, çift tıklayarak sıfırlayabilirsin"
     >
       {isModelLoading && (

@@ -46,3 +46,10 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Native-safe viewport, including notch and home indicator. */
+.esne-shell { padding-top: env(safe-area-inset-top, 0px); padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px); overflow-x: clip; }
+.esne-shell > main { padding-bottom: env(safe-area-inset-bottom, 0px); }
+.esne-toast-top { top: calc(1rem + env(safe-area-inset-top, 0px)); }
+.esne-bottom-actions { padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px)); }
+input, textarea, select { font-size: max(16px, 1em); }
